@@ -24,7 +24,7 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $v = '1.0.0'
+          $v = (Get-Content VERSION -Raw).Trim()
           if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.Substring(1) }
           "version=$v" >> $env:GITHUB_OUTPUT
 
@@ -46,14 +46,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view $env:GITHUB_REF_NAME 2>$null
+          $tag = "v${{ steps.ver.outputs.version }}"
+          gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:GITHUB_REF_NAME dist/GenStudio-Setup.zip --clobber
+            gh release upload $tag dist/GenStudio-Setup.zip --clobber
           } else {
-            gh release create $env:GITHUB_REF_NAME dist/GenStudio-Setup.zip --title "GenStudio $env:GITHUB_REF_NAME" --generate-notes
+            gh release create $tag dist/GenStudio-Setup.zip --target $env:GITHUB_SHA --title "GenStudio $tag" --generate-notes
           }
+          exit 0
