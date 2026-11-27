@@ -1,0 +1,23 @@
+{"version": 1, "updated": "2026-11-01",
+ "files": {
+  "wan22_5b_fp16": {"url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors", "dir": "diffusion_models", "filename": "wan2.2_ti2v_5B_fp16.safetensors", "size_gb": 9.31},
+  "wan22_vae": {"url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors", "dir": "vae", "filename": "wan2.2_vae.safetensors", "size_gb": 1.31},
+  "umt5_fp8": {"url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", "dir": "text_encoders", "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "size_gb": 6.74},
+  "fun_control_5b": {"url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_fun_control_5B_bf16.safetensors", "dir": "diffusion_models", "filename": "wan2.2_fun_control_5B_bf16.safetensors", "size_gb": 10.0},
+  "flux_krea": {"url": null, "repo_url": "https://huggingface.co/black-forest-labs/FLUX.1-Krea-dev", "dir": "diffusion_models", "filename": "flux1-krea-dev.safetensors", "size_gb": 23.8},
+  "wan22_14b_t2v_fp8": {"url": "https://huggingface.co/x/y/resolve/main/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors", "dir": "diffusion_models", "filename": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors", "size_gb": 14.3}
+ },
+ "models": [
+  {"id": "wan22_ti2v_5b", "name": "Wan 2.2 TI2V 5B", "kind": "video", "params_b": 5, "default_selected": true,
+   "variants": [{"id": "fp16", "title": "FP16 (полное качество)", "files": ["wan22_5b_fp16", "wan22_vae", "umt5_fp8"], "min_vram_gb": 8, "rec_vram_gb": 12, "arch_ok": ["sm_75","sm_86","sm_89","sm_120","sm_121"]}],
+   "pros": ["Текст, кадр, глубина, первый+последний кадр", "Быстрая"], "cons": ["Качество ниже 14B"], "license": "Apache 2.0",
+   "censorship": {"filter": "none", "note": "Открытые веса без встроенного фильтра"},
+   "modes": ["t2v", "t2i", "i2v", "depth", "flf"]},
+  {"id": "wan22_14b", "name": "Wan 2.2 14B", "kind": "video", "params_b": 14,
+   "variants": [{"id": "fp8", "title": "FP8", "files": ["wan22_14b_t2v_fp8", "wan22_vae", "umt5_fp8"], "min_vram_gb": 12, "rec_vram_gb": 24, "arch_ok": ["sm_89","sm_120","sm_121"]}],
+   "pros": ["Лучшее качество"], "cons": ["Тяжёлая"], "license": "Apache 2.0", "censorship": {"filter": "none", "note": ""}, "modes": ["t2v"]},
+  {"id": "flux_krea", "name": "FLUX.1 Krea dev", "kind": "image", "params_b": 12,
+   "variants": [{"id": "bf16", "title": "BF16", "files": ["flux_krea"], "min_vram_gb": 12, "rec_vram_gb": 24}],
+   "pros": ["Фотореализм"], "cons": ["Нужно принять лицензию"], "license": "FLUX dev non-commercial",
+   "censorship": {"filter": "builtin", "note": "Обучена с фильтрацией данных"}, "modes": ["t2i"]}
+ ]}

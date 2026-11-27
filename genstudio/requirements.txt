@@ -1,0 +1,3 @@
+# Ставится установщиком во встроенный Python движка (python_embeded). aiohttp уже есть у ComfyUI.
+pywebview>=6.2.1
+psutil>=7.2.2

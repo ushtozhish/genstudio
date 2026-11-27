@@ -1,0 +1,223 @@
+<#
+  E2E-проверка установщика на GitHub Actions (windows-latest, без GPU). PowerShell 7.
+
+  1. Тихая установка: GenStudio-Setup.exe /S /ENGINE=cpu /D=<InstallDir>
+     (/ENGINE=cpu — скачивается обычная NVIDIA-сборка портативки, в engine.json пишется flavor=cpu и --cpu).
+  2. Проверка раскладки, engine.json, genstudio.pth, реестра, ярлыков, PE-заголовка и иконки GenStudio.exe.
+  3. Пустые (фиктивные) файлы всех моделей каталога во временной папке моделей + extra_model_paths.yaml.
+  4. Запуск движка: python_embeded\python.exe -s ComfyUI\main.py --cpu ...; ожидание /system_stats.
+  5. Запуск API приложения без окна: python -s -m genstudio --headless --no-engine --comfy-url ... --port 8199.
+  6. POST /api/validate {model_id, mode_id[, variant_id]} для каждой модели/режима каталога
+     (валидация промпта в ComfyUI без сэмплинга).
+  7. Тихое удаление и проверка, что всё убрано (модели по умолчанию остаются).
+#>
+param(
+    [Parameter(Mandatory)] [string]$Setup,
+    [string]$InstallDir = 'D:\GenStudioCI',
+    [string]$LogDir = "$env:TEMP\gs-logs",
+    [int]$ApiPort = 8199,
+    [int]$ComfyPort = 8188
+)
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+$failures = [System.Collections.Generic.List[string]]::new()
+function Step($m) { Write-Host "`n=== $m" -ForegroundColor Cyan }
+function Check([bool]$cond, [string]$what) {
+    if ($cond) { Write-Host "  OK   $what" -ForegroundColor Green }
+    else { Write-Host "  FAIL $what" -ForegroundColor Red; $failures.Add($what) }
+}
+$appData = Join-Path $env:APPDATA 'GenStudio'
+$engine = Join-Path $InstallDir 'engine'
+$py = Join-Path $engine 'python_embeded\python.exe'
+$procs = @()
+
+try {
+    # ------------------------------------------------------------ 1. установка
+    Step 'Тихая установка'
+    $setupPath = (Resolve-Path $Setup).Path
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    # /D= должен быть последним и без кавычек
+    $p = Start-Process -FilePath $setupPath -ArgumentList @('/S', '/ENGINE=cpu', "/D=$InstallDir") -PassThru -Wait
+    Write-Host ("  установщик: код {0}, {1:N0} с" -f $p.ExitCode, $t.Elapsed.TotalSeconds)
+    Check ($p.ExitCode -eq 0) 'установщик завершился с кодом 0'
+    Copy-Item (Join-Path $appData 'engine_setup.log') $LogDir -ErrorAction SilentlyContinue
+
+    # ------------------------------------------------------------ 2. раскладка
+    Step 'Раскладка установки'
+    foreach ($rel in @('GenStudio.exe', 'GenStudio.ico', 'Uninstall.exe', 'tools\engine_setup.ps1', 'tools\7za.exe',
+                       'app\genstudio\__init__.py', 'app\genstudio\__main__.py',
+                       'engine\python_embeded\python.exe', 'engine\python_embeded\pythonw.exe', 'engine\ComfyUI\main.py',
+                       'engine\python_embeded\Lib\site-packages\genstudio.pth')) {
+        Check (Test-Path -LiteralPath (Join-Path $InstallDir $rel)) "есть $rel"
+    }
+    Check (-not (Test-Path (Join-Path $InstallDir '_download\*.7z'))) 'архив движка удалён после распаковки'
+    Check (-not (Test-Path (Join-Path $InstallDir '_extract'))) 'временная папка распаковки удалена'
+
+    $ej = Join-Path $appData 'engine.json'
+    Check (Test-Path $ej) 'есть %APPDATA%\GenStudio\engine.json'
+    if (Test-Path $ej) {
+        $e = Get-Content $ej -Raw | ConvertFrom-Json
+        Copy-Item $ej $LogDir
+        Check ($e.flavor -eq 'cpu') "engine.json flavor = cpu (сейчас: $($e.flavor))"
+        Check (@($e.extra_args) -contains '--cpu') 'engine.json extra_args содержит --cpu'
+        Check ([bool]$e.comfyui_version) "версия ComfyUI записана ($($e.comfyui_version))"
+    }
+    $piplist = & $py -s -m pip list --format=freeze 2>$null
+    Check ([bool]($piplist | Select-String -Pattern '^pywebview==')) 'pywebview установлен во встроенный Python'
+    Check ([bool]($piplist | Select-String -Pattern '^psutil==')) 'psutil установлен во встроенный Python'
+    $imp = & $py -s -c "import genstudio, os; print(os.path.dirname(genstudio.__file__))" 2>&1
+    Check ($LASTEXITCODE -eq 0 -and "$imp" -like "*app\genstudio*") "genstudio импортируется через genstudio.pth ($imp)"
+
+    $uk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GenStudio'
+    Check (Test-Path $uk) 'запись в «Программы и компоненты»'
+    if (Test-Path $uk) {
+        $u = Get-ItemProperty $uk
+        Check ($u.DisplayName -eq 'GenStudio' -and $u.Publisher -and $u.DisplayVersion -and $u.DisplayIcon -and $u.EstimatedSize -gt 0) 'DisplayName/Publisher/Version/Icon/EstimatedSize заполнены'
+    }
+    $desk = [Environment]::GetFolderPath('Desktop')
+    $prog = [Environment]::GetFolderPath('Programs')
+    Check (Test-Path (Join-Path $desk 'GenStudio.lnk')) 'ярлык на рабочем столе'
+    Check (Test-Path (Join-Path $prog 'GenStudio.lnk')) 'ярлык в меню «Пуск»'
+
+    # PE: GUI-подсистема x64 и иконка в ресурсах
+    $exe = Join-Path $InstallDir 'GenStudio.exe'
+    $b = [IO.File]::ReadAllBytes($exe)
+    $pe = [BitConverter]::ToInt32($b, 0x3c)
+    $machine = [BitConverter]::ToUInt16($b, $pe + 4)
+    $subsys = [BitConverter]::ToUInt16($b, $pe + 24 + 68)
+    Check ($machine -eq 0x8664) 'GenStudio.exe — x64'
+    Check ($subsys -eq 2) 'GenStudio.exe — GUI (без консоли)'
+    Add-Type -Namespace GS -Name Res -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string f, IntPtr h, uint flags);
+[DllImport("kernel32.dll", SetLastError=true)] public static extern IntPtr FindResourceW(IntPtr h, IntPtr name, IntPtr type);
+[DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr h);
+'@
+    $h = [GS.Res]::LoadLibraryExW($exe, [IntPtr]::Zero, 0x2)  # LOAD_LIBRARY_AS_DATAFILE
+    $icoRes = [GS.Res]::FindResourceW($h, [IntPtr]1, [IntPtr]14)  # RT_GROUP_ICON
+    Check ($h -ne [IntPtr]::Zero -and $icoRes -ne [IntPtr]::Zero) 'у GenStudio.exe есть иконка (RT_GROUP_ICON)'
+    if ($h -ne [IntPtr]::Zero) { [void][GS.Res]::FreeLibrary($h) }
+
+    # ------------------------------------------------------------ 3. фиктивные модели
+    Step 'Фиктивные файлы моделей'
+    $models = 'D:\gs_models_ci'
+    $out = 'D:\gs_out_ci'
+    New-Item -ItemType Directory -Force -Path $models, $out | Out-Null
+    $catalog = Get-Content (Join-Path $InstallDir 'app\genstudio\catalog.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    $dirs = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($d in @('diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'clip_vision', 'latent_upscale_models', 'model_patches')) { [void]$dirs.Add($d) }
+    $nfiles = 0
+    foreach ($f in $catalog.files.PSObject.Properties) {
+        $dir = Join-Path $models $f.Value.dir
+        [void]$dirs.Add($f.Value.dir)
+        $target = Join-Path $dir $f.Value.filename
+        New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+        [IO.File]::WriteAllBytes($target, [byte[]]::new(1024))
+        $nfiles++
+    }
+    Write-Host "  создано файлов: $nfiles"
+    $yaml = Join-Path $LogDir 'extra_model_paths.ci.yaml'
+    $lines = @('genstudio_ci:', "    base_path: $models")
+    foreach ($d in $dirs) { $lines += "    ${d}: $d" }
+    $lines | Set-Content -Encoding utf8 $yaml
+
+    # конфиг приложения: папка моделей/вывода
+    New-Item -ItemType Directory -Force -Path $appData | Out-Null
+    $cfgPath = Join-Path $appData 'config.json'
+    $cfg = @{}
+    if (Test-Path $cfgPath) { $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json -AsHashtable }
+    $cfg['models_dir'] = $models
+    $cfg['output_dir'] = $out
+    $cfg | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM $cfgPath
+
+    # ------------------------------------------------------------ 4. движок
+    Step 'Запуск движка ComfyUI (--cpu)'
+    $engArgs = "-s ComfyUI\main.py --cpu --listen 127.0.0.1 --port $ComfyPort --disable-auto-launch --extra-model-paths-config `"$yaml`" --output-directory `"$out`""
+    $procs += Start-Process -FilePath $py -ArgumentList $engArgs -WorkingDirectory $engine -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $LogDir 'comfy.out.log') -RedirectStandardError (Join-Path $LogDir 'comfy.err.log')
+    $ready = $false
+    for ($i = 0; $i -lt 120 -and -not $ready; $i++) {
+        Start-Sleep -Seconds 5
+        try { $null = Invoke-RestMethod "http://127.0.0.1:$ComfyPort/system_stats" -TimeoutSec 5; $ready = $true } catch { }
+        if ($procs[0].HasExited) { break }
+    }
+    Check $ready 'ComfyUI отвечает на /system_stats'
+
+    # ------------------------------------------------------------ 5. API приложения
+    Step 'Запуск API GenStudio (--headless)'
+    $env:GENSTUDIO_CI = '1'
+    $procs += Start-Process -FilePath $py -ArgumentList "-s -X utf8 -m genstudio --headless --no-engine --comfy-url http://127.0.0.1:$ComfyPort --port $ApiPort" `
+        -WorkingDirectory (Join-Path $InstallDir 'app') -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $LogDir 'app.out.log') -RedirectStandardError (Join-Path $LogDir 'app.err.log')
+    $apiReady = $false
+    for ($i = 0; $i -lt 60 -and -not $apiReady; $i++) {
+        Start-Sleep -Seconds 2
+        try { $null = Invoke-WebRequest "http://127.0.0.1:$ApiPort/" -TimeoutSec 5; $apiReady = $true } catch { }
+        if ($procs[1].HasExited) { break }
+    }
+    Check $apiReady 'API GenStudio отвечает'
+
+    # ------------------------------------------------------------ 6. валидация всех моделей/режимов
+    if ($ready -and $apiReady) {
+        Step 'POST /api/validate для каждой модели и режима'
+        $results = @()
+        foreach ($m in $catalog.models) {
+            $variants = @($null)
+            if ($m.PSObject.Properties.Name -contains 'variants' -and @($m.variants).Count -gt 0) { $variants = @($m.variants | ForEach-Object { $_.id }) }
+            foreach ($mode in @($m.modes)) {
+                foreach ($v in $variants) {
+                    $body = @{ model_id = $m.id; mode_id = $mode }
+                    if ($v) { $body['variant_id'] = $v }
+                    $ok = $false; $detail = ''
+                    try {
+                        $r = Invoke-WebRequest "http://127.0.0.1:$ApiPort/api/validate" -Method Post -ContentType 'application/json' `
+                            -Body ($body | ConvertTo-Json -Compress) -TimeoutSec 120 -SkipHttpErrorCheck
+                        $detail = $r.Content
+                        $ok = ($r.StatusCode -eq 200)
+                        try { $j = $r.Content | ConvertFrom-Json; if ($j.PSObject.Properties.Name -contains 'ok') { $ok = $ok -and [bool]$j.ok } } catch { }
+                    } catch { $detail = $_.Exception.Message }
+                    $label = "$($m.id)/$mode" + $(if ($v) { "/$v" } else { '' })
+                    Check $ok "validate $label"
+                    if (-not $ok) { Write-Host "       $detail" }
+                    $results += [pscustomobject]@{ model = $m.id; mode = $mode; variant = $v; ok = $ok; response = $detail }
+                }
+            }
+        }
+        $results | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $LogDir 'validate-results.json')
+        Check ($results.Count -gt 0) "проверено сочетаний модель/режим: $($results.Count)"
+    }
+}
+finally {
+    Copy-Item (Join-Path $appData '*.log') $LogDir -ErrorAction SilentlyContinue
+    Copy-Item (Join-Path $appData 'logs') (Join-Path $LogDir 'app-logs') -Recurse -ErrorAction SilentlyContinue
+}
+
+# ------------------------------------------------------------ 7. удаление
+Step 'Тихое удаление (движок и API оставлены запущенными — их должен закрыть деинсталлятор)'
+$un = Join-Path $InstallDir 'Uninstall.exe'
+if (Test-Path $un) {
+    # деинсталлятор копирует себя во временную папку и сразу возвращает управление — ждём, пока исчезнет папка
+    Start-Process -FilePath $un -ArgumentList '/S' -Wait
+    for ($i = 0; $i -lt 180 -and (Test-Path (Join-Path $InstallDir 'Uninstall.exe')); $i++) { Start-Sleep -Seconds 5 }
+    Start-Sleep -Seconds 5
+    Check (-not (Test-Path $InstallDir)) 'папка установки удалена'
+    if (Test-Path $InstallDir) { Get-ChildItem $InstallDir -Recurse -Depth 2 | Select-Object -First 30 FullName | Out-Host }
+    Check (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GenStudio')) 'запись в «Программы и компоненты» удалена'
+    Check (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'GenStudio.lnk'))) 'ярлык на рабочем столе удалён'
+    Check (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'GenStudio.lnk'))) 'ярлык в «Пуске» удалён'
+    Check (-not (Test-Path (Join-Path $appData 'engine.json'))) 'engine.json удалён'
+    Check (Test-Path 'D:\gs_models_ci\diffusion_models') 'модели по умолчанию сохранены'
+    $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallDir, 'OrdinalIgnoreCase') })
+    Check ($left.Count -eq 0) 'процессы GenStudio/движка закрыты'
+} else {
+    Check $false 'Uninstall.exe найден'
+}
+foreach ($pr in $procs) { try { if (-not $pr.HasExited) { $pr.Kill() } } catch { } }
+
+Write-Host ''
+if ($failures.Count -gt 0) {
+    Write-Host "ПРОВАЛЕНО проверок: $($failures.Count)" -ForegroundColor Red
+    $failures | ForEach-Object { Write-Host "  - $_" }
+    exit 1
+}
+Write-Host 'Все проверки пройдены.' -ForegroundColor Green
+exit 0

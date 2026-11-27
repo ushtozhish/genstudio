@@ -1,0 +1,214 @@
+"""Проверка всех графов workflows.py валидатором самого ComfyUI (CPU, фиктивные файлы моделей).
+
+Запуск:  <venv с зависимостями ComfyUI>/bin/python tests/validate_comfy.py [--comfy /path/to/ComfyUI] [--execute-video]
+Создаёт временную папку моделей с пустыми файлами нужных имён, папку input с картинкой/видео,
+инициализирует узлы ComfyUI (nodes.init_extra_nodes) и вызывает execution.validate_prompt
+для каждой модели × режима × варианта, плюс пути с пользовательскими LoRA и своим файлом модели.
+"""
+import argparse
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--comfy", default="/home/claude/comfy")
+ap.add_argument("--execute-video", action="store_true", help="реально выполнить CreateVideo+SaveVideo на CPU")
+args = ap.parse_args()
+ARGS = args
+
+sys.path.insert(0, ROOT)
+from genstudio import workflows as wf  # noqa: E402
+
+TMP = tempfile.mkdtemp(prefix="gs_validate_")
+MODELS = os.path.join(TMP, "models")
+INPUT = os.path.join(TMP, "input")
+OUTPUT = os.path.join(TMP, "output")
+os.makedirs(INPUT)
+os.makedirs(OUTPUT)
+
+cat = wf.load_catalog()
+installed = {}
+for fid, f in cat["files"].items():
+    d = os.path.join(MODELS, f["dir"])
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, f["filename"]), "wb").close()
+    installed[fid] = f["filename"]
+# пользовательские файлы (LoRA, свой чекпойнт/диффузионная модель)
+CUSTOM = {"loras": ["my_style_lora.safetensors", "my_detail_lora.safetensors"],
+          "diffusion_models": ["my_finetune.safetensors", "my_finetune_low.safetensors"],
+          "checkpoints": ["my_finetune_ckpt.safetensors"]}
+for d, names in CUSTOM.items():
+    os.makedirs(os.path.join(MODELS, d), exist_ok=True)
+    for n in names:
+        open(os.path.join(MODELS, d, n), "wb").close()
+
+# входные файлы: настоящие PNG и MP4
+from PIL import Image  # noqa: E402
+Image.new("RGB", (64, 48), (120, 30, 200)).save(os.path.join(INPUT, "start.png"))
+Image.new("RGB", (64, 48), (20, 130, 200)).save(os.path.join(INPUT, "end.png"))
+Image.new("RGB", (64, 48), (128, 128, 128)).save(os.path.join(INPUT, "depth.png"))
+import av  # noqa: E402
+import numpy as np  # noqa: E402
+with av.open(os.path.join(INPUT, "depth.mp4"), "w") as c:
+    s = c.add_stream("libx264", rate=24)
+    s.width, s.height, s.pix_fmt = 64, 48, "yuv420p"
+    for i in range(10):
+        fr = av.VideoFrame.from_ndarray(np.full((48, 64, 3), i * 20, np.uint8), format="rgb24")
+        for p in s.encode(fr):
+            c.mux(p)
+    for p in s.encode():
+        c.mux(p)
+
+# ---- ComfyUI
+sys.path.insert(0, args.comfy)
+os.chdir(args.comfy)
+sys.argv = [sys.argv[0], "--cpu", "--disable-all-custom-nodes"]
+import comfy.options  # noqa: E402
+comfy.options.enable_args_parsing()
+import folder_paths  # noqa: E402
+for k in list(folder_paths.folder_names_and_paths.keys()):
+    paths, exts = folder_paths.folder_names_and_paths[k]
+    folder_paths.folder_names_and_paths[k] = ([os.path.join(MODELS, os.path.basename(p)) for p in paths
+                                               if p.startswith(folder_paths.models_dir)], exts)
+folder_paths.set_input_directory(INPUT)
+folder_paths.set_output_directory(OUTPUT)
+import logging  # noqa: E402
+logging.getLogger().setLevel(logging.ERROR)
+import nodes  # noqa: E402
+asyncio.run(nodes.init_extra_nodes(init_custom_nodes=False, init_api_nodes=False))
+import execution  # noqa: E402
+
+FILES = {"start_image": "start.png", "end_image": "end.png", "control_video": "depth.mp4",
+         "ref_image": "start.png"}
+
+
+def validate(prompt):
+    r = asyncio.run(execution.validate_prompt("t", prompt, None))
+    ok = r[0]
+    return ok, (r[1], r[3]) if not ok else None
+
+
+results = []
+
+
+def run(label, model_id, mode_id, params, files=FILES, inst=installed):
+    try:
+        p = wf.build_prompt(model_id, mode_id, dict(params), dict(files), inst)
+    except Exception as e:  # noqa: BLE001
+        results.append((label, False, "build: " + repr(e)))
+        return None
+    try:
+        ok, err = validate(p)
+    except Exception:  # noqa: BLE001
+        results.append((label, False, "validate crash: " + traceback.format_exc()[-800:]))
+        return None
+    results.append((label, ok, "" if ok else json.dumps(err, ensure_ascii=False, default=str)[:1500]))
+    return p
+
+
+for m in cat["models"]:
+    mid = m["id"]
+    modes = wf.list_modes(mid)
+    if not m.get("supported", True):
+        results.append((f"{mid}: unsupported (ожидаемо)", not modes, ""))
+        continue
+    for md in modes:
+        base = {"prompt": "a red fox running through snow, cinematic", "seed": 123}
+        if md["is_video"]:
+            base["seconds"] = 2
+        for v in m["variants"]:
+            run(f"{mid}/{md['id']}/{v['id']}", mid, md["id"], dict(base, variant=v["id"]))
+        # опции-ускорители выкл/вкл
+        for opt in md.get("options", []):
+            if opt.get("type") == "bool":
+                run(f"{mid}/{md['id']}/{opt['id']}=off", mid, md["id"], dict(base, **{opt["id"]: False}))
+                run(f"{mid}/{md['id']}/{opt['id']}=on", mid, md["id"], dict(base, **{opt["id"]: True}))
+        # LoRA + свой файл модели
+        mf = "my_finetune_ckpt.safetensors" if mid in ("sdxl", "ltx23") else "my_finetune.safetensors"
+        extra = {"loras": [{"file": "my_style_lora.safetensors", "strength": 0.8},
+                           {"file": "my_detail_lora.safetensors", "strength": 0.5, "target": "low"}],
+                 "model_file": mf}
+        if mid == "wan22_14b":
+            extra["model_file_low"] = "my_finetune_low.safetensors"
+        run(f"{mid}/{md['id']}/loras+model_file", mid, md["id"], dict(base, **extra))
+        run(f"{mid}/{md['id']}/720p", mid, md["id"], dict(base, width=md["presets"]["720p"][0],
+                                                         height=md["presets"]["720p"][1]))
+
+# Wan 5B depth: картинка вместо видео, canny, ref_image отсутствует
+run("wan22_ti2v_5b/depth/control_image", "wan22_ti2v_5b", "depth", {"prompt": "x", "seconds": 1},
+    {"control_image": "depth.png"})
+run("wan22_ti2v_5b/depth/canny+ref", "wan22_ti2v_5b", "depth",
+    {"prompt": "x", "seconds": 1, "control_preprocess": "canny"}, {"control_video": "depth.mp4", "ref_image": "start.png"})
+run("wan22_ti2v_5b/t2v/weight_dtype_fp8", "wan22_ti2v_5b", "t2v", {"prompt": "x", "seconds": 1, "weight_dtype": "fp8_e4m3fn"})
+run("ideogram4/t2i/quality", "ideogram4", "t2i", {"prompt": "poster", "quality": "quality"})
+
+# Ожидаемые отказы (понятные ошибки)
+for label, mid, mode, params, files, inst in [
+    ("expect-error: i2v без картинки", "wan22_ti2v_5b", "i2v", {"prompt": "x"}, {}, installed),
+    ("expect-error: depth без файлов", "wan22_ti2v_5b", "depth", {"prompt": "x"}, {}, installed),
+    ("expect-error: нет файлов модели", "wan22_ti2v_5b", "t2v", {"prompt": "x"}, {}, {}),
+    ("expect-error: пустой промпт", "sdxl", "t2i", {"prompt": ""}, {}, installed),
+    ("expect-error: HunyuanImage 3", "hunyuan_image3", "t2i", {"prompt": "x"}, {}, installed),
+]:
+    try:
+        wf.build_prompt(mid, mode, params, files, inst)
+        results.append((label, False, "ошибки не было"))
+    except wf.WorkflowError as e:
+        results.append((label, True, str(e)))
+
+# Санити-проверка валидатора: несуществующая LoRA и неверный режим SaveVideo должны отклоняться
+for label, mutate in [("validator rejects missing lora", lambda p: p),
+                      ("validator rejects bad sampler", None)]:
+    if mutate:
+        p = wf.build_prompt("sdxl", "t2i", {"prompt": "x", "loras": [{"file": "nope.safetensors"}]}, {}, installed)
+    else:
+        p = wf.build_prompt("wan22_ti2v_5b", "t2v", {"prompt": "x"}, {}, installed)
+        for n in p.values():
+            if n["class_type"] == "KSampler":
+                n["inputs"]["sampler_name"] = "no_such_sampler"
+    ok, err = validate(p)
+    results.append((label, not ok, ""))
+
+# required_files
+rf = wf.required_files("wan22_ti2v_5b", "depth")
+results.append(("required_files wan5b/depth = " + ",".join(rf),
+                set(rf) == {"wan22_fun_control_5b_bf16", "umt5_xxl_fp8", "wan22_vae"}, ""))
+rf = wf.required_files("wan22_14b", "i2v", {"lightx2v": True})
+results.append(("required_files wan14b/i2v+lightx2v = " + ",".join(rf), len(rf) == 6, ""))
+
+if args.execute_video:
+    # реальное выполнение CreateVideo + SaveVideo (как в наших графах) на CPU
+    g = {"1": {"class_type": "LoadVideo", "inputs": {"file": "depth.mp4"}},
+         "2": {"class_type": "GetVideoComponents", "inputs": {"video": ["1", 0]}},
+         "3": {"class_type": "CreateVideo", "inputs": {"images": ["2", 0], "fps": 24.0}},
+         "4": {"class_type": "SaveVideo", "inputs": {"video": ["3", 0], "filename_prefix": "GenStudio/test",
+                                                     "format": "mp4", "format.codec": "h264"}}}
+    ok, err = validate(g)
+    if ok:
+        class _S:
+            client_id = None
+            last_node_id = None
+            def send_sync(self, *a, **k):
+                pass
+        ex = execution.PromptExecutor(_S(), cache_type=False, cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
+        ex.execute(g, "exec1", {}, ["4"])
+        outs = []
+        for r_, _d, fs in os.walk(OUTPUT):
+            outs += [os.path.join(r_, f) for f in fs]
+        results.append(("execute CreateVideo+SaveVideo mp4/h264 -> " + ",".join(os.path.relpath(o, OUTPUT) for o in outs),
+                        any(o.endswith(".mp4") for o in outs), "" if ex.success else str(ex.status_messages)[-800:]))
+    else:
+        results.append(("execute video graph validate", False, str(err)))
+
+nok = 0
+for label, ok, msg in results:
+    print(("OK   " if ok else "FAIL ") + label + ("" if ok or not msg else "\n     " + msg))
+    nok += (not ok)
+print(f"\n{len(results) - nok}/{len(results)} OK")
+sys.exit(1 if nok else 0)

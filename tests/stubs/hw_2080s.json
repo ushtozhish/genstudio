@@ -1,0 +1,2 @@
+{"gpus": [{"name": "NVIDIA GeForce RTX 2080 SUPER", "vram_gb": 8.0, "driver": "581.57", "compute_cap": "7.5", "arch": "sm_75"}],
+ "cuda": "13.0", "ram_gb": 64, "cpu_info": {"name": "AMD Ryzen 9 5900X", "cores": 12, "threads": 24, "arm64": false, "os": "Windows"}}

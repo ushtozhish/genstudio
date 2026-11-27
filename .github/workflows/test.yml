@@ -1,0 +1,56 @@
+name: test
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest pytest-asyncio aiohttp psutil pillow
+      - name: pytest
+        run: python -m pytest -q tests --junitxml=pytest-report.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pytest-report
+          path: pytest-report.xml
+          if-no-files-found: ignore
+
+  installer-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build installer
+        shell: pwsh
+        run: ./installer/build.ps1
+
+      - name: Silent install (engine flavor cpu) → API validation → uninstall
+        shell: pwsh
+        run: ./installer/ci/test_install.ps1 -Setup dist/GenStudio-Setup.exe -InstallDir 'D:\GenStudioCI' -LogDir "$env:RUNNER_TEMP\gs-logs"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-logs
+          path: ${{ runner.temp }}/gs-logs
+          if-no-files-found: warn

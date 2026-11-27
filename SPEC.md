@@ -1,0 +1,88 @@
+# GenStudio — ТЗ (общее для всех агентов)
+
+Windows-приложение (x64, NVIDIA) для локальной генерации фото/видео open-weight моделями.
+Пользователь: колорист, Windows, RTX 2080 Super 8 ГБ (Turing, sm_75), думает о RTX Spark N1X.
+Интерфейс ТОЛЬКО на русском. Обычный интерфейс (написал промпт, подгрузил файлы, нажал «Создать»),
+НИКАКИХ нод/графов. ComfyUI используется только как скрытый движок (headless, без его веб-интерфейса).
+
+## Архитектура
+- Движок: ComfyUI Windows portable (`https://github.com/Comfy-Org/ComfyUI/releases/latest/download/ComfyUI_windows_portable_nvidia.7z`),
+  внутри `python_embeded\python.exe` и папка `ComfyUI\`. Запускается приложением скрыто:
+  `python_embeded\python.exe -s ComfyUI\main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch --extra-model-paths-config <APPDATA>\GenStudio\extra_model_paths.yaml --output-directory <папка вывода>`
+  (CREATE_NO_WINDOW). Требует драйвер NVIDIA с поддержкой CUDA 13 (cu130) — для 20-й серии это обязательно; приложение проверяет версию драйвера (nvidia-smi) и предупреждает.
+- Приложение GenStudio: Python-пакет `genstudio/`, исполняется тем же `python_embeded\python.exe` (в него установщик ставит pip-пакеты: `pywebview`, `aiohttp` уже есть в ComfyUI, `psutil`).
+  - `genstudio/server.py` — локальный HTTP API на aiohttp, порт 8199, отдаёт статический UI из `genstudio/ui/` и JSON API.
+  - Окно: pywebview (WebView2) с собственной иконкой `genstudio/ui/icon.ico`, заголовок «GenStudio». Запуск через `pythonw.exe -m genstudio`.
+  - Конфиг: `%APPDATA%\GenStudio\config.json` (папка моделей, папка вывода, установленные модели, калибровка, версии файлов).
+- Модели хранятся в папке, которую пользователь выбирает (любой диск, по умолчанию `<диск с наибольшим свободным местом>:\GenStudio_Models`).
+  Структура как у ComfyUI: `diffusion_models/ text_encoders/ vae/ checkpoints/ loras/ clip_vision/ latent_upscale_models/ model_patches/`.
+  ComfyUI видит её через сгенерированный `extra_model_paths.yaml`. Можно несколько дополнительных папок (например, старая папка моделей ComfyUI/Forge).
+
+## Обязательные функции
+1. Мастер первого запуска (сразу после установщика): определение железа (GPU, VRAM, архитектура, драйвер, ОЗУ, свободное место на дисках),
+   выбор папки моделей (любой диск, с показом свободного места), импорт уже скачанных файлов, выбор моделей к скачиванию
+   из каталога с сильными/слабыми сторонами и вердиктом под железо («Пойдёт», «Пойдёт медленно, с выгрузкой», «Не пойдёт»),
+   Wan 2.2 TI2V-5B отмечен по умолчанию. Показ суммарного объёма и места на выбранном диске.
+2. Менеджер моделей (вкладка «Модели»): тот же каталог, докачка любой модели в любой момент, удаление, статус, обновления.
+3. Импорт уже скачанных: пользователь указывает папку (или несколько); сканер ищет `*.safetensors/*.gguf/*.ckpt/*.pt`
+   рекурсивно, сопоставляет с каталогом по имени файла (+ размер, если известен), предлагает: «подключить на месте»
+   (добавить папку в extra_model_paths — по умолчанию), «переместить», «скопировать». Нераспознанные файлы — показать,
+   разрешить вручную назначить тип (diffusion_models/vae/...).
+4. Загрузчик: HTTP с докачкой (Range), несколько файлов очередью, прогресс/скорость/осталось, пауза/продолжить, проверка размера,
+   временный файл `.part`, общие файлы (VAE, энкодеры) не качаются повторно. Источник — huggingface.co (resolve URLs).
+5. Обновления: при запуске и раз в 24 ч фоновая проверка: для каждого установленного файла — HEAD на resolve URL,
+   сравнение `ETag`/`X-Linked-Etag`/`x-repo-commit` и Content-Length с сохранёнными; если изменился — значок «Доступно обновление» и кнопка.
+   Также проверка новых версий движка ComfyUI (git-тег последнего релиза через `https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest`)
+   с кнопкой «Обновить движок» (запускает `update\update_comfyui.bat` портативки скрыто, с логом).
+   Каталог моделей тоже можно обновлять: `catalog.json` лежит рядом с приложением; поле `catalog_url` в конфиге (пустое по умолчанию) — если задано, тянуть оттуда.
+6. Генерация (вкладка «Создать»): выбор модели (только установленные), режим, промпт, негатив, разрешение (пресеты 480p/720p + своё),
+   длительность в секундах (для видео) или «Фото», шаги, CFG, seed (случайный/фиксированный), кнопка «Создать», прогресс по шагам
+   (через websocket ComfyUI), превью результата (видео mp4 / png), открыть папку, история последних работ.
+   Для Wan 2.2 5B — полный функционал:
+   - Текст → видео; Текст → фото (length=1);
+   - Кадр → видео (стартовый кадр, Wan22ImageToVideoLatent);
+   - Управление глубиной/контуром/позой (модель Wan 2.2 Fun Control 5B, узел Wan22FunControlToVideo: control_video = карта глубины
+     (видео или одна картинка, растянутая на всю длину) + необязательный референсный кадр ref_image);
+   - Первый + последний кадр (Wan 2.2 Fun Inpaint 5B, WanFunInpaintToVideo).
+   Для остальных моделей каталога — их основные режимы (т2и / т2в / и2в, где модель умеет).
+7. Прогноз времени (под каждым набором параметров, обновляется на лету): «≈ X мин на это видео», плюс табличка
+   для 480p: фото, 1 с, 2 с, 3 с, 5 с. Основа: (а) априорная оценка по железу (таблица производительности GPU),
+   (б) калибровка — кнопка «Замерить скорость» (короткий прогон 480p, 2 точки длины, 2 шага) и (в) автоуточнение
+   по каждой реальной генерации. Модель времени: t = загрузка + шаги × (a·N + b·N²) + декод × кадры, N — латентные токены.
+   Пометка «оценка» / «по замеру». Предупреждение, если не хватает видеопамяти+ОЗУ (будет очень медленно/может упасть).
+8. Видео сохраняется в mp4 (ComfyUI узлы CreateVideo + SaveVideo), фото — png. Папка вывода выбирается.
+
+## Не делать
+- Не показывать веб-интерфейс ComfyUI. Не требовать от пользователя командной строки.
+- Не использовать устаревшие версии библиотек.
+- Кнопки: текст никогда не обрезается (перенос, кнопка растёт).
+
+## Разделение работы
+- Агент WF: `genstudio/catalog.json` + `genstudio/workflows.py` (сборка API-промптов ComfyUI) + `genstudio/estimator.py`, тестирование на CPU-ComfyUI.
+- Агент APP: `genstudio/` остальное (server, config, hardware, downloader, importer, updater, comfy-клиент, UI).
+- Агент PKG: установщик (NSIS через conda-forge makensis), загрузка портативки, установка зависимостей, ярлыки, деинсталлятор, zip.
+
+## Контракт workflows.py (пишет WF, использует APP)
+```python
+load_catalog() -> dict           # содержимое catalog.json
+list_modes(model_id) -> list[dict]   # [{id, title, inputs:[...], is_video, defaults:{width,height,steps,cfg,fps,...}}]
+build_prompt(model_id, mode_id, params: dict, files: dict, installed_files: dict) -> dict
+    # params: prompt, negative, width, height, seconds|frames, steps, cfg, seed, fps, ...
+    # files: {"start_image": "<имя в ComfyUI/input>", "end_image":..., "control_video":..., "control_image":..., "ref_image":...}
+    #   (APP загружает файлы в ComfyUI через POST /upload/image; видео-файлы тоже через /upload/image, затем узел LoadVideo/GetVideoComponents)
+    # installed_files: {catalog_file_id: "<имя файла как его видит ComfyUI>"}
+    # returns ComfyUI API prompt dict (для POST /prompt), выходной узел SaveVideo/SaveImage с filename_prefix "GenStudio/..."
+frames_for(model_id, seconds) -> int   # с учётом fps модели и шага длины (4n+1 и т.п.)
+```
+`estimator.py`: `estimate(model_id, mode_id, width, height, frames, steps, hw: dict, calib: dict) -> {"seconds": float, "source": "estimate"|"calibrated", "fits": "ok"|"offload"|"no"}`
+и `update_calibration(calib, model_id, width, height, frames, steps, measured: dict) -> calib`.
+
+## Формат catalog.json (пишет WF)
+```json
+{"version": 1, "updated": "2026-11-28",
+ "files": {"<file_id>": {"url": "https://huggingface.co/.../resolve/main/...", "dir": "diffusion_models", "filename": "...", "size_gb": 10.0}},
+ "models": [{"id": "wan22_ti2v_5b", "name": "Wan 2.2 TI2V 5B", "kind": "video", "params_b": 5,
+   "variants": [{"id": "fp16", "title": "FP16 (полное качество)", "files": ["..."], "min_vram_gb": 8, "rec_vram_gb": 12, "arch_ok": ["sm_75","sm_86","sm_89","sm_120","sm_121"]}],
+   "pros": ["..."], "cons": ["..."], "license": "Apache 2.0", "default_selected": true,
+   "modes": ["t2v", "t2i", "i2v", "depth", "flf"], "perf": {"rtx_spark_480p_1s": ..., "...": ...}}]}
+```

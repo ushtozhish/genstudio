@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GenStudio</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="icon.png" alt=""><span>GenStudio</span></div>
+  <nav class="tabs" role="tablist">
+    <button class="tab" data-tab="create" role="tab">Создать</button>
+    <button class="tab" data-tab="models" role="tab">Модели <span class="tab-badge hidden" id="tabModelsBadge"></span></button>
+    <button class="tab" data-tab="settings" role="tab">Настройки <span class="tab-badge hidden" id="tabSettingsBadge"></span></button>
+  </nav>
+  <div class="top-status">
+    <span class="pill" id="dlPill" title="Загрузки моделей"></span>
+    <span class="pill" id="enginePill" title="Состояние движка"></span>
+  </div>
+</header>
+
+<div id="banners" class="banners"></div>
+
+<main>
+  <!-- ======================= СОЗДАТЬ ======================= -->
+  <section class="screen" id="screen-create">
+    <div class="create-grid">
+      <div class="panel controls" id="controls">
+        <div id="noModels" class="empty hidden">
+          <h3>Нет установленных моделей</h3>
+          <p>Скачайте модель на вкладке «Модели» или подключите уже скачанные файлы.</p>
+          <button class="btn primary" data-goto="models">Перейти к моделям</button>
+        </div>
+        <div id="createForm">
+          <div class="field">
+            <label for="modelSelect">Модель</label>
+            <select id="modelSelect"></select>
+            <div class="badges" id="modelBadges"></div>
+          </div>
+          <div class="field">
+            <label>Режим</label>
+            <div class="seg wrap" id="modeTabs"></div>
+            <div class="note warn hidden" id="modeMissing"></div>
+          </div>
+          <div class="field">
+            <label for="prompt">Промпт</label>
+            <textarea id="prompt" rows="5" placeholder="Опишите, что должно быть в кадре: сцена, свет, движение камеры…"></textarea>
+          </div>
+          <details class="field" id="negWrap">
+            <summary>Негативный промпт</summary>
+            <textarea id="negative" rows="3" placeholder="Чего не должно быть"></textarea>
+          </details>
+          <div class="field" id="inputsWrap">
+            <div class="drops" id="drops"></div>
+          </div>
+          <div class="field" id="optsWrap"></div>
+          <div class="field" id="resWrap">
+            <label>Разрешение</label>
+            <div class="row wrap gap">
+              <div class="seg" id="resPresets">
+                <button data-preset="480p">480p</button>
+                <button data-preset="720p">720p</button>
+                <button data-preset="custom">Своё</button>
+              </div>
+              <div class="seg" id="orient">
+                <button data-orient="h" title="Горизонтально">Горизонт.</button>
+                <button data-orient="v" title="Вертикально">Вертик.</button>
+                <button data-orient="s" title="Квадрат">Квадрат</button>
+              </div>
+            </div>
+            <div class="row gap wrap mt" id="customRes">
+              <label class="inline">Ш <input type="number" id="width" min="64" max="4096" step="32"></label>
+              <label class="inline">В <input type="number" id="height" min="64" max="4096" step="32"></label>
+              <span class="muted" id="resInfo"></span>
+            </div>
+          </div>
+          <div class="field" id="durWrap">
+            <label>Длительность</label>
+            <div class="row wrap gap">
+              <div class="seg wrap" id="durChips">
+                <button data-dur="photo">Фото</button>
+                <button data-dur="1">1 с</button>
+                <button data-dur="2">2 с</button>
+                <button data-dur="3">3 с</button>
+                <button data-dur="5">5 с</button>
+              </div>
+              <label class="inline">сек <input type="number" id="seconds" min="0.5" max="30" step="0.5"></label>
+            </div>
+            <div class="muted small" id="framesInfo"></div>
+          </div>
+          <details class="field" id="loraWrap">
+            <summary>LoRA <span class="muted" id="loraCount"></span></summary>
+            <div id="loraList"></div>
+            <div class="row gap wrap mt">
+              <select id="loraAdd"><option value="">+ Добавить LoRA…</option></select>
+              <button class="btn small" id="loraRefresh">Обновить список</button>
+            </div>
+            <div class="muted small mt">LoRA ищутся в папках loras/ всех подключённых папок моделей.</div>
+          </details>
+          <details class="field" id="advWrap">
+            <summary>Дополнительно: шаги, CFG, seed</summary>
+            <div class="grid3">
+              <label>Шаги <input type="number" id="steps" min="1" max="200"></label>
+              <label>CFG <input type="number" id="cfg" min="0" max="30" step="0.1"></label>
+              <label>Кадров/с <input type="number" id="fps" min="1" max="60"></label>
+            </div>
+            <div class="row gap wrap mt">
+              <label class="check"><input type="checkbox" id="seedRandom"> Случайный seed</label>
+              <input type="number" id="seed" class="grow" min="0">
+              <button class="btn small" id="seedDice" title="Новый случайный seed">Новый</button>
+              <button class="btn small" id="seedCopy">Копировать</button>
+            </div>
+          </details>
+
+          <div class="forecast" id="forecast">
+            <div class="fc-line" id="fcLine">—</div>
+            <table class="fc-table" id="fcTable"></table>
+          </div>
+          <div class="note warn hidden" id="genWarn"></div>
+          <div class="gen-foot">
+          <div class="note err hidden" id="genBlocked"></div>
+          <div class="gen-actions">
+            <button class="btn primary big" id="btnGenerate">Создать <span class="kbd">Ctrl+Enter</span></button>
+            <button class="btn danger big hidden" id="btnStop">Остановить</button>
+          </div>
+          <div class="progress-wrap hidden" id="progWrap">
+            <div class="progress"><div class="bar" id="progBar"></div></div>
+            <div class="row between small"><span id="progPhase"></span><span id="progEta"></span></div>
+          </div>
+          <div class="note err hidden" id="genError"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="right-col">
+        <div class="panel preview" id="preview">
+          <div class="preview-stage" id="previewStage">
+            <div class="placeholder" id="previewPh">Здесь появится результат</div>
+          </div>
+          <div class="preview-bar row wrap gap" id="previewBar">
+            <span class="muted grow" id="previewInfo"></span>
+            <button class="btn small" id="pvZoom">Увеличить</button>
+            <button class="btn small" id="pvOpen">Открыть файл</button>
+            <button class="btn small" id="pvFolder">Открыть папку</button>
+          </div>
+        </div>
+        <div class="panel history">
+          <div class="row between wrap gap">
+            <h3>История</h3>
+            <div class="row gap wrap">
+              <input type="search" id="histSearch" placeholder="Поиск по промпту">
+              <button class="btn small" id="histOutDir">Папка результатов</button>
+            </div>
+          </div>
+          <div class="hist-grid" id="histGrid"></div>
+          <button class="btn small hidden" id="histMore">Показать ещё</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= МОДЕЛИ ======================= -->
+  <section class="screen" id="screen-models">
+    <div class="panel" id="dlPanel">
+      <div class="row between wrap gap">
+        <h3>Загрузки</h3>
+        <div class="row gap wrap">
+          <button class="btn small" id="dlPauseAll">Пауза всех</button>
+          <button class="btn small" id="dlResumeAll">Продолжить все</button>
+          <button class="btn small" id="dlClear">Убрать завершённые</button>
+        </div>
+      </div>
+      <div id="dlList" class="dl-list"></div>
+    </div>
+    <div class="panel">
+      <div class="row between wrap gap">
+        <h3>Каталог моделей</h3>
+        <div class="row gap wrap">
+          <label class="check"><input type="checkbox" id="catOnlyInstalled"> Только установленные</label>
+          <button class="btn small" id="catCheckUpd">Проверить обновления</button>
+        </div>
+      </div>
+      <div id="catalogList" class="catalog"></div>
+    </div>
+    <div class="cols2">
+      <div class="panel">
+        <h3>Импорт уже скачанных файлов</h3>
+        <p class="muted">Укажите папки, где уже лежат модели (например, от ComfyUI, Forge, загрузки с Civitai). Файлы из каталога узнаются по имени и размеру.</p>
+        <div class="import-box" data-import="models"></div>
+      </div>
+      <div class="panel">
+        <h3>Папки моделей других программ</h3>
+        <p class="muted">Подключите целиком папку models от ComfyUI/Forge — её модели станут доступны без копирования.</p>
+        <div id="extraDirs"></div>
+        <button class="btn" id="extraAdd">Добавить папку…</button>
+        <h3 class="mt2">Свои модели и LoRA</h3>
+        <p class="muted">Дообученные веса (например, с Civitai) той же архитектуры, что и модель из каталога. Они появятся в списке моделей на вкладке «Создать».</p>
+        <div id="customList"></div>
+        <div class="row gap wrap">
+          <button class="btn" id="customAdd">Добавить свои веса…</button>
+          <button class="btn" id="loraImport">Добавить LoRA…</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= НАСТРОЙКИ ======================= -->
+  <section class="screen" id="screen-settings">
+    <div class="cols2">
+      <div class="panel">
+        <h3>Папки</h3>
+        <div class="field">
+          <label>Папка моделей</label>
+          <div class="row gap wrap"><input type="text" id="setModelsDir" class="grow"><button class="btn" data-pick="setModelsDir">Обзор…</button><button class="btn" data-open="setModelsDir">Открыть</button></div>
+          <div class="muted small" id="setModelsFree"></div>
+        </div>
+        <div class="field">
+          <label>Папка результатов</label>
+          <div class="row gap wrap"><input type="text" id="setOutDir" class="grow"><button class="btn" data-pick="setOutDir">Обзор…</button><button class="btn" data-open="setOutDir">Открыть</button></div>
+          <div class="muted small" id="setOutFree"></div>
+        </div>
+        <button class="btn primary" id="setSaveDirs">Сохранить папки</button>
+        <div class="field mt2">
+          <label>Подключённые на месте папки</label>
+          <div id="attachedDirs" class="muted small"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Движок</h3>
+        <div id="engineInfo" class="kv"></div>
+        <div class="row gap wrap mt">
+          <button class="btn" id="engCheck">Проверить обновления сейчас</button>
+          <button class="btn" id="engUpdate">Обновить движок</button>
+          <button class="btn" id="engRestart">Перезапустить движок</button>
+          <button class="btn" id="engReinstall">Переустановить под эту видеокарту</button>
+        </div>
+        <pre class="log hidden" id="engLog"></pre>
+      </div>
+      <div class="panel">
+        <h3>Компьютер</h3>
+        <div id="hwInfo" class="kv"></div>
+        <div id="hwWarn"></div>
+        <div class="row gap wrap mt">
+          <button class="btn" id="hwRefresh">Определить заново</button>
+          <button class="btn" id="setupAgain">Открыть мастер настройки</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Скорость</h3>
+        <p class="muted">Прогноз времени сначала считается по таблице производительности видеокарт и уточняется после каждой генерации. Короткий замер (480p, 2 длины, 2 шага) сразу делает прогноз точным для этого компьютера.</p>
+        <div class="row gap wrap">
+          <select id="calibModel"></select>
+          <button class="btn primary" id="calibRun">Замерить скорость</button>
+          <button class="btn" id="calibReset">Сбросить замеры</button>
+        </div>
+        <div class="muted small mt" id="calibInfo"></div>
+      </div>
+      <div class="panel">
+        <h3>Источники</h3>
+        <div class="field">
+          <label>Токен Hugging Face <span class="muted">(нужен только для закрытых моделей)</span></label>
+          <div class="row gap wrap"><input type="password" id="setToken" class="grow" placeholder="hf_…"><button class="btn" id="setTokenSave">Сохранить</button></div>
+          <div class="muted small" id="tokenInfo"></div>
+        </div>
+        <div class="field">
+          <label>Адрес каталога моделей <span class="muted">(необязательно)</span></label>
+          <div class="row gap wrap"><input type="text" id="setCatalogUrl" class="grow" placeholder="https://…/catalog.json"><button class="btn" id="setCatalogSave">Сохранить</button></div>
+        </div>
+        <div class="row gap wrap"><button class="btn" id="openLogs">Открыть папку журналов</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ======================= МАСТЕР ======================= -->
+<div class="wizard hidden" id="wizard">
+  <div class="wz-inner">
+    <div class="wz-head">
+      <div class="brand"><img src="icon.png" alt=""><span>Настройка GenStudio</span></div>
+      <ol class="wz-steps" id="wzSteps">
+        <li data-step="0">Компьютер</li>
+        <li data-step="1">Папки</li>
+        <li data-step="2">Импорт</li>
+        <li data-step="3">Модели</li>
+      </ol>
+    </div>
+    <div class="wz-body">
+      <div class="wz-page" data-page="0">
+        <h2>Ваш компьютер</h2>
+        <div id="wzHw" class="hw-cards"></div>
+        <div id="wzHwWarn"></div>
+      </div>
+      <div class="wz-page" data-page="1">
+        <h2>Где хранить модели</h2>
+        <div id="wzExisting"></div>
+        <p class="muted">Модели занимают от 10 до 60 ГБ каждая. Выберите диск с запасом места — можно любой, в том числе внешний.</p>
+        <div class="disks" id="wzDisks"></div>
+        <div class="field">
+          <label>Папка моделей</label>
+          <div class="row gap wrap"><input type="text" id="wzModelsDir" class="grow"><button class="btn" id="wzPickModels">Обзор…</button></div>
+          <div class="muted small" id="wzModelsFree"></div>
+        </div>
+        <div class="field">
+          <label>Папка для результатов</label>
+          <div class="row gap wrap"><input type="text" id="wzOutDir" class="grow"><button class="btn" id="wzPickOut">Обзор…</button></div>
+        </div>
+        <button class="btn" id="wzAdopt">У меня уже есть папка GenStudio_Models…</button>
+        <div class="note ok hidden" id="wzAdoptInfo"></div>
+      </div>
+      <div class="wz-page" data-page="2">
+        <h2>Уже скачанные модели</h2>
+        <p class="muted">Если модели уже лежат на диске (ComfyUI, Forge, загрузки), укажите папки — повторно качать их не придётся. Шаг можно пропустить.</p>
+        <div class="import-box" data-import="wizard"></div>
+      </div>
+      <div class="wz-page" data-page="3">
+        <h2>Какие модели скачать</h2>
+        <p class="muted">Вердикт и прогноз посчитаны для этого компьютера. Общие файлы (VAE, текстовые энкодеры) скачиваются один раз.</p>
+        <div id="wzCatalog" class="catalog"></div>
+      </div>
+    </div>
+    <div class="wz-foot">
+      <div class="wz-total" id="wzTotal"></div>
+      <div class="row gap wrap">
+        <button class="btn" id="wzBack">Назад</button>
+        <button class="btn" id="wzSkip">Пропустить</button>
+        <button class="btn primary" id="wzNext">Далее</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= МОДАЛКИ ======================= -->
+<div class="modal hidden" id="modal">
+  <div class="modal-box">
+    <div class="modal-head"><h3 id="modalTitle"></h3><button class="btn small" id="modalClose">Закрыть</button></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot row gap wrap" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="lightbox hidden" id="lightbox">
+  <div class="lb-stage" id="lbStage"></div>
+  <div class="lb-bar row gap wrap">
+    <span class="muted" id="lbZoom">100%</span>
+    <button class="btn small" id="lbFit">Вписать</button>
+    <button class="btn small" id="lb100">100%</button>
+    <button class="btn small" id="lbClose">Закрыть (Esc)</button>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>

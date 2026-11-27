@@ -1,0 +1,1428 @@
+/* GenStudio UI — без зависимостей. */
+"use strict";
+const GS = (window.GS = {});
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+// ====================== утилиты ======================
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "html") el.innerHTML = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "dataset") Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+async function api(path, body, opts = {}) {
+  const init = { method: body === undefined ? "GET" : "POST", headers: {} };
+  if (body instanceof FormData) init.body = body;
+  else if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
+  let r;
+  try { r = await fetch(path, init); } catch (e) { throw new Error("Нет связи с приложением"); }
+  let j = null;
+  try { j = await r.json(); } catch (e) { /* */ }
+  if (!r.ok || !j || j.ok === false) {
+    const msg = (j && j.error) || `Ошибка ${r.status}`;
+    if (!opts.quiet) toast(msg, "err");
+    throw new Error(msg);
+  }
+  return j.data;
+}
+function fmtGB(gb) {
+  if (gb === null || gb === undefined || isNaN(gb)) return "—";
+  return gb >= 100 ? `${Math.round(gb)} ГБ` : `${(+gb).toFixed(gb >= 10 ? 1 : 2).replace(/\.?0+$/, "")} ГБ`;
+}
+function fmtBytes(b) {
+  if (!b && b !== 0) return "—";
+  const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"]; let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i >= 3 ? 2 : i ? 1 : 0)} ${u[i]}`;
+}
+function fmtDur(s, approx = true) {
+  if (s === null || s === undefined || isNaN(s)) return "—";
+  s = Math.max(0, s);
+  const p = approx ? "≈ " : "";
+  if (s < 60) return `${p}${Math.max(1, Math.round(s))} с`;
+  if (s < 3600) { const m = Math.round(s / 60); return `${p}${m} мин`; }
+  const hh = Math.floor(s / 3600), mm = Math.round((s % 3600) / 60);
+  return `${p}${hh} ч${mm ? " " + mm + " мин" : ""}`;
+}
+function fmtClock(s) {
+  if (s === null || s === undefined) return "";
+  s = Math.max(0, Math.round(s));
+  const m = Math.floor(s / 60), ss = s % 60;
+  return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(ss).padStart(2, "0")}` : `${m}:${String(ss).padStart(2, "0")}`;
+}
+function fmtDate(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+function toast(msg, kind = "") {
+  const t = h("div", { class: "toast " + kind }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 9000 : 4000);
+}
+function fileUrl(p) { return "/api/file?path=" + encodeURIComponent(p); }
+function verdictBadge(v) {
+  if (!v) return null;
+  const cls = { ok: "ok", offload: "warn", slow: "warn", no: "err" }[v.level] || "";
+  return h("span", { class: "badge " + cls, title: v.reason || "" }, v.text);
+}
+function censorBadge(c) {
+  if (!c || !c.filter) return null;
+  const free = c.filter === "none";
+  return h("span", { class: "badge " + (free ? "free" : "filter"), title: c.note || "" }, free ? "Без фильтра" : "Встроенный фильтр");
+}
+function setVisible(el, on) { el.classList.toggle("hidden", !on); }
+
+// ====================== модальные окна ======================
+let modalResolve = null;
+function modal(title, body, buttons = []) {
+  $("#modalTitle").textContent = title;
+  const mb = $("#modalBody"); mb.innerHTML = "";
+  if (typeof body === "string") mb.innerHTML = body; else if (body) mb.append(body);
+  const mf = $("#modalFoot"); mf.innerHTML = "";
+  return new Promise((res) => {
+    modalResolve = res;
+    for (const b of buttons) {
+      mf.append(h("button", { class: "btn " + (b.cls || ""), onclick: async () => {
+        if (b.onClick) { const r = await b.onClick(); if (r === false) return; }
+        closeModal(b.value);
+      } }, b.text));
+    }
+    setVisible($("#modal"), true);
+  });
+}
+function closeModal(v) {
+  setVisible($("#modal"), false);
+  if (modalResolve) { const r = modalResolve; modalResolve = null; r(v); }
+}
+$("#modalClose").onclick = () => closeModal(undefined);
+$("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(undefined); });
+function confirmDlg(text, okText = "Да", danger = false) {
+  return modal("Подтверждение", h("p", {}, text), [
+    { text: "Отмена", value: false },
+    { text: okText, value: true, cls: danger ? "danger" : "primary" },
+  ]);
+}
+
+// ====================== выбор папок и файлов ======================
+const hasNative = () => !!(window.pywebview && window.pywebview.api && window.pywebview.api.pick_folder);
+async function pickFolder(start = "", title = "Выбор папки") {
+  if (hasNative()) {
+    try { return await window.pywebview.api.pick_folder(start || ""); } catch (e) { /* fallback */ }
+  }
+  return browseFs(start, title, false);
+}
+async function pickFile(start = "", title = "Выбор файла модели") {
+  if (hasNative() && window.pywebview.api.pick_file) {
+    try { return await window.pywebview.api.pick_file(start || "", "model"); } catch (e) { /* fallback */ }
+  }
+  return browseFs(start, title, true);
+}
+function browseFs(start, title, wantFile) {
+  let cur = start || "";
+  let chosen = null;
+  const pathIn = h("input", { type: "text", class: "grow", value: cur });
+  const list = h("div", { class: "fs-list" });
+  const info = h("div", { class: "muted small mt" });
+  const load = async (p) => {
+    try {
+      const d = await api("/api/fs/dirs?files=" + (wantFile ? 1 : 0) + "&path=" + encodeURIComponent(p || ""), undefined, { quiet: true });
+      cur = d.path; pathIn.value = d.path; list.innerHTML = "";
+      if (d.parent !== null && d.path) list.append(h("button", { class: "fs-item", onclick: () => load(d.parent) }, h("span", {}, "⬑ Вверх")));
+      for (const x of d.dirs) {
+        list.append(h("button", { class: "fs-item", onclick: () => load(x.path) },
+          h("span", {}, "📁 " + x.name + (x.label ? ` (${x.label})` : "")), x.free_gb !== undefined ? h("span", { class: "f" }, "свободно " + fmtGB(x.free_gb)) : null));
+      }
+      for (const f of d.files || []) {
+        list.append(h("button", { class: "fs-item", onclick: () => { chosen = f.path; closeModal(f.path); } },
+          h("span", {}, f.name), h("span", { class: "f" }, fmtGB(f.size_gb))));
+      }
+      info.textContent = d.path && d.free_gb !== undefined && d.free_gb !== null ? `Свободно на диске: ${fmtGB(d.free_gb)}` : "";
+    } catch (e) { info.textContent = e.message; }
+  };
+  const body = h("div", {}, h("div", { class: "row gap wrap" }, pathIn, h("button", { class: "btn", onclick: () => load(pathIn.value) }, "Перейти")), h("div", { class: "mt" }, list), info);
+  load(cur);
+  const btns = [{ text: "Отмена", value: null }];
+  if (!wantFile) {
+    btns.push({ text: "Создать папку…", onClick: async () => {
+      const name = prompt("Имя новой папки", "GenStudio_Models");
+      if (name) { const p = (cur.replace(/[\\/]+$/, "") + (cur.includes("\\") ? "\\" : "/") + name); await api("/api/fs/mkdir", { path: p }); load(p); }
+      return false;
+    } });
+    btns.push({ text: "Выбрать эту папку", cls: "primary", onClick: () => { chosen = pathIn.value; }, value: "__cur" });
+  }
+  return modal(title, body, btns).then((v) => (v === "__cur" ? pathIn.value : v || chosen || null));
+}
+
+// ====================== состояние ======================
+const S = {
+  boot: null, hw: null, settings: null, installed: [], catalog: null, live: null, history: [], histShown: 60,
+  loras: [], job: null, lastJobId: null, lastJobStatus: null, currentOutput: null,
+};
+let F = {
+  model: "", custom: "", mode: "", prompt: "", negative: "", preset: "480p", orient: "h", width: 832, height: 480,
+  seconds: 2, photo: false, steps: 20, cfg: 5, fps: 24, seed: 0, seedRandom: true, loras: [], files: {}, filesMeta: {}, opts: {}, negAuto: "",
+};
+const saveUi = debounce(() => {
+  try { localStorage.setItem("gs_ui", JSON.stringify(F)); } catch (e) { /* */ }
+  api("/api/ui_state", F, { quiet: true }).catch(() => {});
+}, 700);
+
+// ====================== вкладки ======================
+function switchTab(name) {
+  $$(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === name));
+  $$(".screen").forEach((s) => s.classList.toggle("on", s.id === "screen-" + name));
+  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+  if (name === "models") refreshCatalog();
+  if (name === "settings") renderSettings();
+  if (name === "create") loadInstalled();
+}
+$$(".tab").forEach((t) => (t.onclick = () => switchTab(t.dataset.tab)));
+document.addEventListener("click", (e) => {
+  const g = e.target.closest("[data-goto]");
+  if (g) switchTab(g.dataset.goto);
+});
+
+// ====================== живые события (SSE) ======================
+function startEvents() {
+  let es;
+  let pollTimer = null;
+  const poll = async () => {
+    try { onLive(await api("/api/state", undefined, { quiet: true })); } catch (e) { /* */ }
+  };
+  try {
+    es = new EventSource("/api/events");
+    es.onmessage = (m) => { try { onLive(JSON.parse(m.data)); } catch (e) { /* */ } };
+    es.onerror = () => { if (!pollTimer) pollTimer = setInterval(poll, 1500); };
+    es.onopen = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  } catch (e) { pollTimer = setInterval(poll, 1500); }
+}
+let lastDlSig = "";
+function onLive(st) {
+  S.live = st;
+  renderEnginePill(st.engine);
+  renderDlPill(st.downloads);
+  renderJob(st.job);
+  renderBanners();
+  if ($("#screen-models").classList.contains("on")) {
+    renderDownloads(st.downloads);
+    const sig = st.downloads.items.map((i) => i.file_id + i.status).join("|") + "|" + (st.updates.files ? Object.keys(st.updates.files).length : 0);
+    if (sig !== lastDlSig) { lastDlSig = sig; refreshCatalog(); }
+    else updateCatalogProgress(st.downloads);
+  } else {
+    const sig = st.downloads.items.map((i) => i.file_id + i.status).join("|");
+    if (sig !== lastDlSig) { lastDlSig = sig; if (st.downloads.items.some((i) => i.status === "done")) loadInstalled(); }
+  }
+  if (st.imports && st.imports.length) renderImportJobs(st.imports);
+  if ($("#screen-settings").classList.contains("on")) renderEngineInfo();
+  const updN = Object.keys((st.updates && st.updates.files) || {}).length;
+  const b = $("#tabModelsBadge");
+  const act = st.downloads.items.filter((i) => ["queued", "downloading"].includes(i.status)).length;
+  b.textContent = act ? `↓${act}` : updN ? `↑${updN}` : "";
+  setVisible(b, !!(act || updN));
+  const eb = $("#tabSettingsBadge");
+  const engUpd = st.updates && st.updates.engine && st.updates.engine.available;
+  eb.textContent = engUpd ? "!" : ""; setVisible(eb, !!engUpd);
+}
+function renderEnginePill(e) {
+  const p = $("#enginePill");
+  if (!e) { p.innerHTML = ""; return; }
+  const map = {
+    ready: ["ok", "Движок готов"], external: [e.ready ? "ok" : "warn", e.ready ? "Движок готов" : "Подключение к движку…"],
+    starting: ["warn", "Движок запускается…"], stopped: ["", "Движок остановлен"],
+    missing: ["err", "Движок не найден"], error: ["err", "Ошибка движка"],
+  };
+  let [cls, txt] = map[e.status] || ["", e.status];
+  if (e.status === "starting" && e.ready) [cls, txt] = ["ok", "Движок готов"];
+  p.innerHTML = ""; p.append(h("span", { class: "dot " + cls }), txt);
+  p.title = e.error || "";
+}
+function renderDlPill(d) {
+  const p = $("#dlPill");
+  const act = d.items.filter((i) => ["queued", "downloading"].includes(i.status));
+  if (!act.length) { p.innerHTML = ""; return; }
+  const pct = d.total ? Math.round((100 * d.done) / d.total) : 0;
+  p.innerHTML = "";
+  p.append(h("span", { class: "dot warn" }), `Загрузка ${pct}% · ${fmtBytes(d.speed)}/с` + (d.eta ? ` · ${fmtDur(d.eta)}` : ""));
+  p.style.cursor = "pointer"; p.onclick = () => switchTab("models");
+}
+
+// ====================== баннеры ======================
+function renderBanners() {
+  const box = $("#banners"); box.innerHTML = "";
+  const hw = S.hw; const st = S.live;
+  if (!hw) return;
+  const add = (txt, cls = "", btns = []) => box.append(h("div", { class: "banner " + cls }, h("div", { class: "txt" }, txt), ...btns));
+  if (hw.capability && hw.capability.level === "no") add(hw.capability.reason, "err");
+  if (hw.flavor_mismatch) {
+    const t = hw.flavor_titles || {};
+    add(`Движок установлен для «${t[hw.engine_flavor] || hw.engine_flavor}», а на этом компьютере — «${t[hw.expected_flavor] || hw.expected_flavor}».`, "",
+      [h("button", { class: "btn primary", onclick: reinstallEngine }, "Переустановить движок под эту видеокарту")]);
+  }
+  for (const w of hw.warnings || []) if (!(hw.capability && hw.capability.level === "no" && w.includes("Драйвер"))) add(w);
+  if (st && st.engine) {
+    if (st.engine.status === "missing") add("Движок ComfyUI не найден в папке установки. Переустановите GenStudio.", "err");
+    if (st.engine.status === "error") add("Движок остановился с ошибкой: " + (st.engine.error || ""), "err",
+      [h("button", { class: "btn", onclick: () => api("/api/engine/restart", {}) }, "Перезапустить движок"),
+       h("button", { class: "btn", onclick: () => switchTab("settings") }, "Журнал")]);
+  }
+  if (st && st.engine_task && st.engine_task.running) add(st.engine_task.kind === "reinstall" ? "Идёт переустановка движка…" : "Идёт обновление движка…", "",
+    [h("button", { class: "btn", onclick: () => switchTab("settings") }, "Показать журнал")]);
+}
+async function reinstallEngine() {
+  const hw = S.hw; const t = hw.flavor_titles || {};
+  const ok = await confirmDlg(`Переустановить движок под «${t[hw.expected_flavor] || hw.expected_flavor}»? GenStudio закроется, откроется окно установки движка (несколько минут), затем приложение запустится снова. Модели и настройки не затрагиваются.`, "Переустановить");
+  if (!ok) return;
+  await api("/api/engine/reinstall", { flavor: "auto" });
+  toast("Запущена установка движка — GenStudio сейчас закроется", "ok");
+}
+
+// ====================== СОЗДАТЬ ======================
+const ROLE_INFO = {
+  start_image: { title: "Стартовый кадр", hint: "картинка", accept: "image" },
+  end_image: { title: "Последний кадр", hint: "картинка", accept: "image" },
+  ref_image: { title: "Референсный кадр", hint: "картинка, необязательно", accept: "image", optional: true },
+  control_video: { title: "Карта глубины / контур / поза", hint: "видео или одна картинка", accept: "media" },
+  control_image: { title: "Карта глубины / контур / поза", hint: "картинка", accept: "image" },
+  image: { title: "Изображение", hint: "картинка", accept: "image" },
+  video: { title: "Видео", hint: "видео", accept: "video" },
+};
+function parseInput(it) {
+  // строки контракта: "start_image", "ref_image?" (необязательный), "control_video|control_image" (одно из)
+  if (typeof it === "object" && it) return { id: it.id || it.name, alts: [it.id || it.name], optional: it.required === false, obj: it };
+  let s = String(it || ""); let optional = false;
+  if (s.endsWith("?")) { optional = true; s = s.slice(0, -1); }
+  const alts = s.split("|").filter(Boolean);
+  return { id: alts[0], alts, optional, obj: {} };
+}
+function modeInputs(mode) {
+  const res = [];
+  for (const it of (mode && mode.inputs) || []) {
+    const p = parseInput(it);
+    if (!p.id || p.id === "prompt" || p.id === "negative") continue;
+    const info = ROLE_INFO[p.id] || { title: p.obj.title || p.id, hint: "", accept: p.id.includes("video") ? "media" : "image" };
+    const hasVid = p.alts.some((a) => a.includes("video")), hasImg = p.alts.some((a) => a.includes("image"));
+    const accept = p.alts.length > 1 ? (hasVid && hasImg ? "media" : hasVid ? "video" : "image") : (p.obj.accept || info.accept);
+    res.push({ id: p.id, alts: p.alts, title: p.obj.title || info.title, hint: p.alts.length > 1 && hasVid && hasImg ? "видео или одна картинка" + (p.optional ? ", необязательно" : "") : (p.optional && !info.optional ? (info.hint ? info.hint + ", " : "") + "необязательно" : info.hint),
+      accept, required: !p.optional });
+  }
+  return res;
+}
+function inputToken(inp) { for (const a of inp.alts) if (F.files[a]) return F.files[a]; return null; }
+function allowedRoles(mode) { const r = new Set(); for (const it of (mode && mode.inputs) || []) parseInput(it).alts.forEach((a) => r.add(a)); return r; }
+function curModel() { return S.installed.find((m) => m.id === F.model); }
+function curMode() { const m = curModel(); return m && m.modes.find((x) => x.id === F.mode); }
+
+async function loadInstalled() {
+  try { S.installed = await api("/api/models/installed", undefined, { quiet: true }); } catch (e) { S.installed = []; }
+  const sel = $("#modelSelect");
+  sel.innerHTML = "";
+  for (const m of S.installed) {
+    sel.append(h("option", { value: m.id }, m.name + (m.variant_title ? ` — ${m.variant_title}` : "")));
+    for (const c of m.custom || []) sel.append(h("option", { value: m.id + "|" + c.id }, `${m.name} · свои веса: ${c.name}`));
+  }
+  setVisible($("#noModels"), !S.installed.length);
+  setVisible($("#createForm"), !!S.installed.length);
+  if (!S.installed.length) return;
+  if (!S.installed.find((m) => m.id === F.model)) { F.model = S.installed[0].id; F.custom = ""; }
+  sel.value = F.model + (F.custom ? "|" + F.custom : "");
+  if (sel.value === "") { F.custom = ""; sel.value = F.model; }
+  onModelChange(false);
+  fillCalibSelect();
+}
+$("#modelSelect").onchange = (e) => {
+  const [mid, cid] = e.target.value.split("|");
+  F.model = mid; F.custom = cid || "";
+  onModelChange(true);
+};
+function onModelChange(applyDefaults) {
+  const m = curModel(); if (!m) return;
+  const b = $("#modelBadges"); b.innerHTML = "";
+  b.append(verdictBadge(m.verdict) || "", censorBadge(m.censorship) || "");
+  if (m.censorship && m.censorship.note) b.append(h("span", { class: "badge" }, m.censorship.note));
+  if (m.error) b.append(h("span", { class: "badge err" }, m.error));
+  const tabs = $("#modeTabs"); tabs.innerHTML = "";
+  for (const md of m.modes) {
+    tabs.append(h("button", { dataset: { mode: md.id }, class: md.id === F.mode ? "on" : "", onclick: () => { F.mode = md.id; onModeChange(true); } }, md.title || md.id));
+  }
+  if (!m.modes.find((x) => x.id === F.mode)) { F.mode = m.modes[0] ? m.modes[0].id : ""; applyDefaults = true; }
+  onModeChange(applyDefaults);
+}
+function onModeChange(applyDefaults) {
+  const mode = curMode(); if (!mode) return;
+  $$("#modeTabs button").forEach((b) => b.classList.toggle("on", b.dataset.mode === F.mode));
+  const d = mode.defaults || {};
+  if (applyDefaults) {
+    const rec = mode.recommended || {};
+    F.steps = rec.steps || d.steps || 20;
+    F.cfg = d.cfg ?? 5;
+    F.fps = mode.fps || d.fps || 16;
+    if (d.seconds) F.seconds = d.seconds;
+    // негатив по умолчанию модели — только если пользователь не писал свой
+    if (!F.negative || F.negative === F.negAuto) { F.negative = d.negative || ""; F.negAuto = F.negative; }
+    F.opts = {};
+    for (const o of mode.options || []) F.opts[o.id] = o.default;
+    if (mode.is_video || (mode.presets && Object.keys(mode.presets).length)) { F.preset = rec.preset && rec.preset !== "custom" ? rec.preset : (mode.is_video ? "480p" : "custom"); F.photo = false; }
+    else F.preset = "custom";
+    if (F.preset === "custom") { F.width = d.width || 1024; F.height = d.height || 1024; }
+    F.orient = (d.width || 16) >= (d.height || 9) ? ((d.width === d.height) ? "s" : "h") : "v";
+  }
+  // недостающие файлы режима
+  const miss = $("#modeMissing");
+  const mf = mode.missing_files || [], mm = mode.missing_models || [];
+  if (mf.length || mm.length) {
+    miss.innerHTML = "";
+    const what = mode.extra_title || (mm.length ? mm.map((x) => x.name).join(", ") : (mode.missing_titles || mf).join(", "));
+    miss.append(`Для этого режима нужно скачать: ${what}. `);
+    miss.append(h("button", { class: "btn small primary", onclick: async () => {
+      if (mf.length) await api("/api/downloads/add", { file_ids: mf });
+      for (const x of mm) { const c = (await api("/api/catalog")).models.find((y) => y.id === x.id); if (c) await api("/api/models/download", { model_id: x.id, variant_id: c.selected_variant }); }
+      toast("Добавлено в загрузки", "ok");
+    } }, "Скачать"));
+    setVisible(miss, true);
+  } else setVisible(miss, false);
+  renderDrops(mode);
+  setVisible($("#durWrap"), !!mode.is_video);
+  const photoOk = mode.is_video && !modeInputs(mode).some((i) => i.id === "end_image");
+  setVisible($('#durChips [data-dur="photo"]'), photoOk);
+  if (!photoOk) F.photo = false;
+  setVisible($("#fps").closest("label"), !!mode.is_video);
+  setVisible($("#negWrap"), allowedRoles(mode).has("negative") || !(mode.inputs || []).length);
+  renderOptions(mode);
+  writeForm();
+  updateResolution();
+  estimate();
+  saveUi();
+}
+function presetDims(preset, orient) {
+  const mode = curMode(); const d = (mode && mode.defaults) || {};
+  const mult = (mode && mode.res_multiple) || d.multiple || 32;
+  const pr = mode && mode.presets && mode.presets[preset];
+  if (pr) {
+    const lo = Math.max(pr[0], pr[1]), sh = Math.min(pr[0], pr[1]);
+    if (orient === "s") return [sh, sh];
+    return orient === "v" ? [sh, lo] : [lo, sh];
+  }
+  const aw = Math.max(d.width || 16, d.height || 9), ah = Math.min(d.width || 16, d.height || 9);
+  const ratio = aw / ah;
+  const short = preset === "720p" ? (mult >= 32 ? 704 : 720) : 480;
+  const long = Math.round((short * ratio) / mult) * mult;
+  if (orient === "s") return [short, short];
+  return orient === "v" ? [short, long] : [long, short];
+}
+function updateResolution() {
+  const mode = curMode(); if (!mode) return;
+  const mult = mode.res_multiple || (mode.defaults && mode.defaults.multiple) || 32;
+  const names = Object.keys(mode.presets || {}).length ? Object.keys(mode.presets) : ["480p", "720p"];
+  const segP = $("#resPresets"); segP.innerHTML = "";
+  for (const n of [...names, "custom"]) segP.append(h("button", { dataset: { preset: n }, onclick: () => { F.preset = n; updateResolution(); estimate(); saveUi(); } }, n === "custom" ? "Своё" : n));
+  if (F.preset !== "custom" && !names.includes(F.preset)) F.preset = names[0];
+  if (F.preset !== "custom") [F.width, F.height] = presetDims(F.preset, F.orient);
+  $$("#resPresets button").forEach((b) => b.classList.toggle("on", b.dataset.preset === F.preset));
+  $$("#orient button").forEach((b) => b.classList.toggle("on", b.dataset.orient === F.orient));
+  $("#width").value = F.width; $("#height").value = F.height;
+  $("#width").step = $("#height").step = mult;
+  const mp = (F.width * F.height) / 1e6;
+  $("#resInfo").textContent = `${F.width}×${F.height} · ${mp.toFixed(2)} Мп`;
+  $("#customRes").classList.toggle("dim", F.preset !== "custom");
+  updateFramesInfo();
+}
+function updateFramesInfo() {
+  const mode = curMode();
+  const fps = F.fps || 16;
+  $$("#durChips button").forEach((b) => b.classList.toggle("on", F.photo ? b.dataset.dur === "photo" : +b.dataset.dur === +F.seconds));
+  $("#seconds").value = F.seconds; $("#seconds").disabled = F.photo;
+  $("#framesInfo").textContent = mode && mode.is_video ? (F.photo ? "Один кадр (фото)" : `≈ ${Math.round(F.seconds * fps)} кадров при ${fps} к/с`) : "";
+}
+$$("#orient button").forEach((b) => (b.onclick = () => {
+  F.orient = b.dataset.orient;
+  if (F.preset === "custom") {
+    const lo = Math.max(F.width, F.height), sh = Math.min(F.width, F.height);
+    if (F.orient === "h") [F.width, F.height] = [lo, sh]; else if (F.orient === "v") [F.width, F.height] = [sh, lo]; else F.height = F.width = sh;
+  }
+  updateResolution(); estimate(); saveUi();
+}));
+for (const id of ["width", "height"]) {
+  $("#" + id).addEventListener("change", (e) => {
+    const md = curMode() || {}; const mult = md.res_multiple || (md.defaults || {}).multiple || 32;
+    let v = Math.max(mult * 2, Math.round((+e.target.value || 0) / mult) * mult);
+    F[id] = v; F.preset = "custom"; updateResolution(); estimate(); saveUi();
+  });
+}
+$$("#durChips button").forEach((b) => (b.onclick = () => {
+  if (b.dataset.dur === "photo") F.photo = true; else { F.photo = false; F.seconds = +b.dataset.dur; }
+  updateFramesInfo(); estimate(); saveUi();
+}));
+$("#seconds").addEventListener("input", (e) => { F.seconds = Math.max(0.5, +e.target.value || 1); F.photo = false; updateFramesInfo(); estimate(); saveUi(); });
+
+function writeForm() {
+  $("#prompt").value = F.prompt; $("#negative").value = F.negative;
+  $("#steps").value = F.steps; $("#cfg").value = F.cfg; $("#fps").value = F.fps;
+  $("#seed").value = F.seed; $("#seedRandom").checked = F.seedRandom; $("#seed").disabled = F.seedRandom;
+  renderLoras();
+}
+$("#prompt").addEventListener("input", (e) => { F.prompt = e.target.value; saveUi(); });
+$("#negative").addEventListener("input", (e) => { F.negative = e.target.value; saveUi(); });
+$("#steps").addEventListener("input", (e) => { F.steps = Math.max(1, +e.target.value || 1); estimate(); saveUi(); });
+$("#cfg").addEventListener("input", (e) => { F.cfg = +e.target.value; saveUi(); });
+$("#fps").addEventListener("input", (e) => { F.fps = Math.max(1, +e.target.value || 16); updateFramesInfo(); saveUi(); });
+$("#seed").addEventListener("input", (e) => { F.seed = Math.max(0, Math.floor(+e.target.value || 0)); saveUi(); });
+$("#seedRandom").onchange = (e) => { F.seedRandom = e.target.checked; $("#seed").disabled = F.seedRandom; saveUi(); };
+$("#seedDice").onclick = () => { F.seed = Math.floor(Math.random() * 2 ** 32); F.seedRandom = false; writeForm(); saveUi(); };
+$("#seedCopy").onclick = () => copyText(String(F.seed));
+function copyText(t) {
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Скопировано: " + t, "ok")).catch(() => {
+    const ta = h("textarea", {}, t); document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast("Скопировано: " + t, "ok");
+  });
+}
+
+// ---------- входные файлы ----------
+function renderDrops(mode) {
+  const box = $("#drops"); box.innerHTML = "";
+  const inputs = modeInputs(mode);
+  setVisible($("#inputsWrap"), inputs.length > 0);
+  for (const inp of inputs) {
+    const key = inp.id;
+    const tok = inputToken(inp);
+    const meta = F.filesMeta[tok] || null;
+    const fileIn = h("input", { type: "file", class: "hidden", accept: inp.accept === "image" ? "image/*" : inp.accept === "video" ? "video/*" : "image/*,video/*" });
+    const d = h("div", { class: "drop" + (inp.required ? " req" : "") + (tok ? " has" : ""), tabindex: "0", title: "Перетащите файл или нажмите для выбора" });
+    if (tok && meta) {
+      const url = "/api/input/" + encodeURIComponent(tok);
+      d.append(meta.kind === "video" ? h("video", { src: url + "#t=0.1", muted: true, preload: "metadata" }) : h("img", { src: url, alt: "" }));
+      d.append(h("div", { class: "cap" }, h("span", {}, inp.title + ": " + (meta.name || "")),
+        h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); inp.alts.forEach((a) => delete F.files[a]); renderDrops(mode); saveUi(); } }, "Убрать")));
+    } else {
+      d.append(h("div", { class: "dl" }, inp.title), h("div", { class: "dh" }, (inp.hint || "") + " — перетащите сюда или нажмите"));
+    }
+    const take = async (file) => {
+      if (!file) return;
+      const isVideo = file.type.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i.test(file.name);
+      if (inp.accept === "image" && isVideo) { toast("Сюда нужна картинка", "err"); return; }
+      if (inp.accept === "video" && !isVideo) { toast("Сюда нужно видео", "err"); return; }
+      const fd = new FormData(); fd.append("file", file, file.name);
+      d.classList.add("over");
+      try {
+        const r = await api("/api/upload", fd);
+        F.filesMeta[r.token] = { name: r.name, kind: r.kind };
+        inp.alts.forEach((a) => delete F.files[a]);
+        const role = inp.alts.length > 1 ? (inp.alts.find((a) => a.includes(r.kind)) || inp.alts[0]) : key;
+        F.files[role] = r.token;
+        renderDrops(mode); saveUi();
+      } finally { d.classList.remove("over"); }
+    };
+    d.addEventListener("click", (e) => { if (e.target !== fileIn) fileIn.click(); });
+    d.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
+    fileIn.onchange = () => take(fileIn.files[0]);
+    d.addEventListener("dragover", (e) => { e.preventDefault(); d.classList.add("over"); });
+    d.addEventListener("dragleave", () => d.classList.remove("over"));
+    d.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); d.classList.remove("over"); take(e.dataTransfer.files[0]); });
+    d.append(fileIn);
+    box.append(d);
+  }
+}
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+
+// ---------- опции режима ----------
+function renderOptions(mode) {
+  const box = $("#optsWrap"); box.innerHTML = "";
+  const opts = mode.options || [];
+  setVisible(box, opts.length > 0);
+  if (mode.notes) { box.append(h("div", { class: "muted small" }, mode.notes)); setVisible(box, true); }
+  for (const o of opts) {
+    if (F.opts[o.id] === undefined) F.opts[o.id] = o.default;
+    const row = h("div", { class: "row gap wrap mt" });
+    if (o.type === "bool") {
+      const cb = h("input", { type: "checkbox", checked: F.opts[o.id] ? true : undefined });
+      cb.onchange = () => { F.opts[o.id] = cb.checked; estimate(); saveUi(); };
+      row.append(h("label", { class: "check" }, cb, o.title));
+    } else if (o.type === "choice") {
+      const sel = h("select", {}, (o.choices || []).map(([v, t]) => h("option", { value: v }, t)));
+      sel.value = F.opts[o.id] ?? o.default;
+      sel.onchange = () => { F.opts[o.id] = sel.value; saveUi(); };
+      row.append(h("span", { class: "muted" }, o.title), sel);
+    } else {
+      const inp = h("input", { type: o.type === "number" ? "number" : "text", value: F.opts[o.id] ?? "" });
+      inp.oninput = () => { F.opts[o.id] = o.type === "number" ? +inp.value : inp.value; saveUi(); };
+      row.append(h("span", { class: "muted" }, o.title), inp);
+    }
+    if (o.needs_extra && o.extra_installed === false) {
+      row.append(h("span", { class: "badge warn" }, "не скачано"),
+        h("button", { class: "btn small", onclick: async () => { await api("/api/downloads/add", { file_ids: o.extra_files || [] }); toast("Добавлено в загрузки", "ok"); } }, "Скачать"));
+    }
+    box.append(row);
+  }
+}
+
+// ---------- LoRA ----------
+async function loadLoras() {
+  try { S.loras = await api("/api/loras", undefined, { quiet: true }); } catch (e) { S.loras = []; }
+  const sel = $("#loraAdd"); sel.innerHTML = "";
+  sel.append(h("option", { value: "" }, S.loras.length ? "+ Добавить LoRA…" : "LoRA не найдены"));
+  for (const l of S.loras) sel.append(h("option", { value: l.file }, `${l.name} (${fmtGB(l.size_gb)})`));
+}
+$("#loraAdd").onchange = (e) => {
+  const f = e.target.value; if (!f) return;
+  if (!F.loras.find((l) => l.file === f)) F.loras.push({ file: f, strength: 1.0 });
+  e.target.value = ""; renderLoras(); saveUi();
+};
+$("#loraRefresh").onclick = loadLoras;
+function renderLoras() {
+  const box = $("#loraList"); box.innerHTML = "";
+  for (const l of F.loras) {
+    const num = h("input", { type: "number", min: "-2", max: "2", step: "0.05", value: l.strength });
+    const rng = h("input", { type: "range", min: "-2", max: "2", step: "0.05", value: l.strength });
+    const sync = (v) => { l.strength = Math.round(+v * 100) / 100; num.value = l.strength; rng.value = l.strength; saveUi(); };
+    num.oninput = () => sync(num.value); rng.oninput = () => sync(rng.value);
+    box.append(h("div", { class: "lora-item" }, h("div", { class: "nm" }, l.file),
+      h("button", { class: "btn small", onclick: () => { F.loras = F.loras.filter((x) => x !== l); renderLoras(); saveUi(); } }, "Убрать"),
+      h("div", { class: "sl" }, h("span", { class: "muted small" }, "Сила"), rng, num)));
+  }
+  $("#loraCount").textContent = F.loras.length ? `(${F.loras.length})` : "";
+}
+
+// ---------- прогноз ----------
+let estSeq = 0;
+const estimate = debounce(async () => {
+  const mode = curMode(); if (!mode) return;
+  const seq = ++estSeq;
+  let r;
+  try {
+    r = await api("/api/estimate", { model_id: F.model, mode_id: F.mode, width: F.width, height: F.height,
+      seconds: F.seconds, photo: F.photo || !mode.is_video, steps: F.steps, image_only: !mode.is_video }, { quiet: true });
+  } catch (e) { $("#fcLine").textContent = "Прогноз недоступен: " + e.message; return; }
+  if (seq !== estSeq) return;
+  S.est = r;
+  const c = r.current;
+  const what = !mode.is_video || F.photo ? "это фото" : "это видео";
+  const src = c.source === "calibrated" ? "по замеру" : "оценка";
+  const line = $("#fcLine"); line.innerHTML = "";
+  line.append(h("b", {}, c.seconds ? fmtDur(c.seconds) : "—"), ` на ${what}`, h("span", { class: "fc-src" }, src));
+  if (c.fits === "offload") line.append(h("span", { class: "badge warn", style: "margin-left:6px" }, "с выгрузкой в ОЗУ"));
+  const t = $("#fcTable"); t.innerHTML = "";
+  const hr = h("tr", {}, h("th", { title: `${r.table_dims[0]}×${r.table_dims[1]}` }, "480p")), vr = h("tr", {}, h("td", { class: "muted" }, "время"));
+  for (const x of r.table) { hr.append(h("th", {}, x.label)); vr.append(h("td", {}, x.seconds ? fmtDur(x.seconds, false) : "—")); }
+  t.append(hr, vr);
+  const w = $("#genWarn"), b = $("#genBlocked");
+  w.textContent = r.warn || ""; setVisible(w, !!r.warn);
+  b.textContent = r.blocked || ""; setVisible(b, !!r.blocked);
+  updateGenButton();
+}, 250);
+function missingInputs() {
+  const mode = curMode(); if (!mode) return [];
+  return modeInputs(mode).filter((i) => i.required && !inputToken(i)).map((i) => i.title);
+}
+function updateGenButton() {
+  const btn = $("#btnGenerate");
+  const busy = S.job && !["done", "error", "stopped"].includes(S.job.status);
+  const blocked = S.est && S.est.blocked;
+  const mode = curMode();
+  const modeMissing = mode && ((mode.missing_files || []).length || (mode.missing_models || []).length);
+  btn.disabled = !!(busy || blocked || modeMissing || !mode);
+  btn.title = blocked ? S.est.blocked : modeMissing ? "Сначала скачайте файлы для этого режима" : "";
+  setVisible(btn, !busy); setVisible($("#btnStop"), !!busy);
+}
+
+// ---------- генерация ----------
+async function generate() {
+  const mode = curMode(); if (!mode) return;
+  if (S.est && S.est.blocked) { toast(S.est.blocked, "err"); return; }
+  const miss = missingInputs();
+  if (miss.length) { toast("Добавьте: " + miss.join(", "), "err"); return; }
+  if (!F.prompt.trim() && !modeInputs(mode).length) { toast("Напишите промпт", "err"); $("#prompt").focus(); return; }
+  const m = curModel();
+  const params = { prompt: F.prompt, negative: F.negative, width: F.width, height: F.height, steps: F.steps, cfg: F.cfg,
+    seed: F.seedRandom ? -1 : F.seed, loras: F.loras.map((l) => ({ file: l.file, strength: l.strength })) };
+  if (mode.is_video) { params.fps = F.fps; if (F.photo) params.photo = true; else params.seconds = F.seconds; } else params.photo = true;
+  if (F.custom) { const c = (m.custom || []).find((x) => x.id === F.custom); if (c) params.model_file = c.comfy_name; }
+  const files = {};
+  for (const [k, v] of Object.entries(F.files)) if (v) files[k] = v;
+  const allowed = allowedRoles(mode);
+  for (const k of Object.keys(files)) if (!allowed.has(k)) delete files[k];
+  for (const o of mode.options || []) if (F.opts[o.id] !== undefined) params[o.id] = F.opts[o.id];
+  $("#genError").classList.add("hidden");
+  try {
+    const job = await api("/api/generate", { model_id: F.model, mode_id: F.mode, params, files });
+    S.job = job; renderJob(job);
+  } catch (e) { /* toast уже показан */ }
+}
+$("#btnGenerate").onclick = generate;
+$("#btnStop").onclick = () => api("/api/stop", {});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    if ($("#screen-create").classList.contains("on") && !$("#btnGenerate").disabled) { e.preventDefault(); generate(); }
+  }
+  if (e.key === "Escape") { if (!$("#lightbox").classList.contains("hidden")) closeLightbox(); else if (!$("#modal").classList.contains("hidden")) closeModal(undefined); }
+});
+
+function renderJob(job) {
+  S.job = job;
+  const wrap = $("#progWrap");
+  if (!job) { setVisible(wrap, false); updateGenButton(); return; }
+  const active = !["done", "error", "stopped"].includes(job.status);
+  const calib = job.kind === "calibrate";
+  setVisible(wrap, active || job.status === "done" && Date.now() - (S.doneAt || 0) < 4000);
+  const bar = $("#progBar"); const prog = bar.parentElement;
+  const indet = active && (job.percent === null || job.percent === undefined);
+  prog.classList.toggle("indet", indet);
+  bar.style.width = (job.percent || 0) + "%";
+  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : "") + (job.phase || "");
+  $("#progEta").textContent = active ? `прошло ${fmtClock(job.elapsed)}` + (job.eta !== null && job.eta !== undefined ? ` · осталось ${fmtDur(job.eta)}` : "") : "";
+  const ge = $("#genError");
+  if (job.status === "error" && job.error) { ge.textContent = job.error; setVisible(ge, true); } else if (active) setVisible(ge, false);
+  if (S.lastJobId !== job.id || S.lastJobStatus !== job.status) {
+    const was = S.lastJobStatus;
+    S.lastJobId = job.id; S.lastJobStatus = job.status;
+    if (job.status === "done" && was && was !== "done") {
+      S.doneAt = Date.now();
+      if (!calib && job.outputs && job.outputs.length) { showOutput(job.outputs[0], job.history_id); loadHistory(); toast("Готово за " + fmtClock(job.elapsed), "ok"); }
+      if (calib) { toast("Замер скорости завершён — прогноз уточнён", "ok"); renderSettings(); }
+      estimate();
+    }
+    if (job.status === "error" && was && was !== "error" && calib) toast("Замер не удался: " + job.error, "err");
+  }
+  const ci = $("#calibInfo");
+  if (calib && ci) ci.textContent = active ? `Идёт замер ${job.calib_index}/${job.calib_total}: ${job.phase}` : job.status === "done" ? "Замер завершён." : job.error || "";
+  updateGenButton();
+}
+
+// ---------- превью и лайтбокс ----------
+function showOutput(o, hid) {
+  S.currentOutput = o;
+  const st = $("#previewStage"); st.innerHTML = "";
+  const url = fileUrl(o.path);
+  const el = o.kind === "video" ? h("video", { src: url, controls: true, autoplay: true, loop: true, muted: true, playsinline: true })
+    : h("img", { src: url, alt: "" });
+  el.addEventListener("click", (e) => { if (o.kind !== "video" || e.offsetY < el.clientHeight - 50) { e.preventDefault(); openLightbox(o); } });
+  st.append(el);
+  $("#previewInfo").textContent = o.name;
+  $$(".hcard").forEach((c) => c.classList.toggle("sel", c.dataset.id === hid));
+}
+$("#pvZoom").onclick = () => S.currentOutput && openLightbox(S.currentOutput);
+$("#pvOpen").onclick = () => S.currentOutput && api("/api/open", { path: S.currentOutput.path, select: true });
+$("#pvFolder").onclick = () => api("/api/open", { path: S.currentOutput ? S.currentOutput.path : S.settings.output_dir, select: !!S.currentOutput });
+$("#histOutDir").onclick = () => S.settings && api("/api/open", { path: S.settings.output_dir });
+
+const LB = { scale: 1, x: 0, y: 0, el: null, w: 0, h: 0 };
+function openLightbox(o) {
+  const st = $("#lbStage"); st.innerHTML = "";
+  const url = fileUrl(o.path);
+  const el = o.kind === "video" ? h("video", { src: url, controls: true, autoplay: true, loop: true, muted: true }) : h("img", { src: url, alt: "", draggable: "false" });
+  LB.el = el; st.append(el);
+  setVisible($("#lightbox"), true);
+  const ready = () => { LB.w = el.naturalWidth || el.videoWidth || 800; LB.h = el.naturalHeight || el.videoHeight || 450; el.style.width = LB.w + "px"; el.style.height = LB.h + "px"; lbFit(); };
+  if (o.kind === "video") el.addEventListener("loadedmetadata", ready, { once: true }); else if (el.complete) ready(); else el.onload = ready;
+}
+function lbApply() {
+  if (!LB.el) return;
+  LB.el.style.transform = `translate(${LB.x}px, ${LB.y}px) scale(${LB.scale})`;
+  $("#lbZoom").textContent = Math.round(LB.scale * 100) + "%";
+}
+function lbFit() {
+  const st = $("#lbStage"); const W = st.clientWidth, H = st.clientHeight;
+  LB.scale = Math.min(W / LB.w, H / LB.h, 1) || 1;
+  LB.x = (W - LB.w * LB.scale) / 2; LB.y = (H - LB.h * LB.scale) / 2; lbApply();
+}
+function lb100() { const st = $("#lbStage"); LB.scale = 1; LB.x = (st.clientWidth - LB.w) / 2; LB.y = (st.clientHeight - LB.h) / 2; lbApply(); }
+function closeLightbox() { setVisible($("#lightbox"), false); $("#lbStage").innerHTML = ""; LB.el = null; }
+$("#lbFit").onclick = lbFit; $("#lb100").onclick = lb100; $("#lbClose").onclick = closeLightbox;
+(() => {
+  const st = $("#lbStage"); let drag = null;
+  st.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = st.getBoundingClientRect(); const mx = e.clientX - r.left, my = e.clientY - r.top;
+    const k = Math.exp(-e.deltaY * 0.0015); const ns = Math.min(16, Math.max(0.05, LB.scale * k));
+    LB.x = mx - ((mx - LB.x) * ns) / LB.scale; LB.y = my - ((my - LB.y) * ns) / LB.scale; LB.scale = ns; lbApply();
+  }, { passive: false });
+  st.addEventListener("pointerdown", (e) => { if (e.target.tagName === "VIDEO" && e.offsetY > e.target.clientHeight * LB.scale - 50) return; drag = { x: e.clientX, y: e.clientY, ox: LB.x, oy: LB.y }; st.classList.add("drag"); st.setPointerCapture(e.pointerId); });
+  st.addEventListener("pointermove", (e) => { if (!drag) return; LB.x = drag.ox + e.clientX - drag.x; LB.y = drag.oy + e.clientY - drag.y; lbApply(); });
+  st.addEventListener("pointerup", () => { drag = null; st.classList.remove("drag"); });
+  st.addEventListener("dblclick", () => (LB.scale < 0.99 || LB.scale > 1.01 ? lb100() : lbFit()));
+  window.addEventListener("resize", () => { if (!$("#lightbox").classList.contains("hidden")) lbFit(); });
+})();
+
+// ---------- история ----------
+async function loadHistory() {
+  try { S.history = await api("/api/history?limit=500", undefined, { quiet: true }); } catch (e) { S.history = []; }
+  renderHistory();
+  if (!S.currentOutput) { const it = S.history.find((x) => x.exists && x.outputs && x.outputs.length); if (it) showOutput(it.outputs[0], it.id); }
+}
+function renderHistory() {
+  const g = $("#histGrid"); g.innerHTML = "";
+  const q = $("#histSearch").value.trim().toLowerCase();
+  const items = S.history.filter((it) => !q || (it.params.prompt || "").toLowerCase().includes(q) || (it.model_name || "").toLowerCase().includes(q));
+  if (!items.length) g.append(h("div", { class: "muted" }, S.history.length ? "Ничего не найдено" : "Пока пусто — созданные фото и видео появятся здесь."));
+  for (const it of items.slice(0, S.histShown)) {
+    const o = (it.outputs || [])[0];
+    const th = h("div", { class: "hthumb", onclick: () => o && it.exists && showOutput(o, it.id) });
+    if (o && it.exists) {
+      th.append(o.kind === "video" ? h("video", { src: fileUrl(o.path) + "#t=0.1", muted: true, preload: "metadata" }) : h("img", { src: fileUrl(o.path), loading: "lazy", alt: "" }));
+      th.append(h("span", { class: "kind" }, o.kind === "video" ? "видео" : "фото"));
+    } else th.append(h("span", { class: "muted small" }, "файл удалён"));
+    const p = it.params || {};
+    g.append(h("div", { class: "hcard", dataset: { id: it.id } }, th,
+      h("div", { class: "hmeta" }, h("div", { class: "pr", title: p.prompt || "" }, p.prompt || "(без промпта)"),
+        h("div", {}, `${it.model_name || it.model_id} · ${p.width}×${p.height}` + (p.frames > 1 ? ` · ${p.frames} к.` : "") + ` · ${fmtDate(it.ts)}`)),
+      h("div", { class: "hact" },
+        h("button", { class: "btn small", onclick: () => rerun(it), title: "Загрузить эти настройки в форму" }, "Повторить"),
+        h("button", { class: "btn small", onclick: () => copyText(String(p.seed)), title: "Скопировать seed" }, "Seed"),
+        o ? h("button", { class: "btn small", onclick: () => api("/api/open", { path: o.path, select: true }) }, "Папка") : null,
+        h("button", { class: "btn small", onclick: () => delHistory(it) }, "Удалить"))));
+  }
+  setVisible($("#histMore"), items.length > S.histShown);
+}
+$("#histSearch").addEventListener("input", debounce(renderHistory, 200));
+$("#histMore").onclick = () => { S.histShown += 60; renderHistory(); };
+async function delHistory(it) {
+  const cb = h("input", { type: "checkbox" });
+  const r = await modal("Удалить из истории", h("div", {}, h("p", {}, "Убрать эту работу из истории?"), h("label", { class: "check" }, cb, "Удалить и сам файл с диска")),
+    [{ text: "Отмена", value: false }, { text: "Удалить", value: true, cls: "danger" }]);
+  if (!r) return;
+  await api("/api/history/delete", { id: it.id, files: cb.checked });
+  loadHistory();
+}
+function rerun(it) {
+  const p = it.params || {};
+  const m = S.installed.find((x) => x.id === it.model_id);
+  if (!m) { toast("Эта модель сейчас не установлена", "err"); return; }
+  F.model = it.model_id; F.custom = "";
+  if (p.model_file) { const c = (m.custom || []).find((x) => x.comfy_name === p.model_file); if (c) F.custom = c.id; }
+  F.mode = it.mode_id;
+  Object.assign(F, { prompt: p.prompt || "", negative: p.negative || "", steps: p.steps || F.steps, cfg: p.cfg ?? F.cfg,
+    fps: p.fps || F.fps, seed: p.seed ?? 0, seedRandom: false, loras: (p.loras || []).map((l) => ({ ...l })),
+    width: p.width, height: p.height, preset: "custom" });
+  F.orient = p.width === p.height ? "s" : p.width > p.height ? "h" : "v";
+  if (p.photo || p.frames === 1) F.photo = true; else { F.photo = false; F.seconds = p.seconds || F.seconds; }
+  F.files = { ...(it.files || {}) };
+  for (const tok of Object.values(F.files)) if (!F.filesMeta[tok]) F.filesMeta[tok] = { name: tok, kind: /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i.test(tok) ? "video" : "image" };
+  $("#modelSelect").value = F.model + (F.custom ? "|" + F.custom : "");
+  onModelChange(false);
+  $("#controls").scrollTop = 0;
+  toast("Настройки загружены, seed зафиксирован: " + F.seed, "ok");
+}
+
+// ====================== МОДЕЛИ ======================
+async function refreshCatalog() {
+  try { S.catalog = await api("/api/catalog", undefined, { quiet: true }); } catch (e) { return; }
+  renderCatalog($("#catalogList"), S.catalog, { wizard: false });
+  renderDownloads(S.live ? S.live.downloads : { items: [] });
+  renderExtraDirs(); renderCustom();
+}
+function forecastText(fc) {
+  if (!fc) return "";
+  const parts = [];
+  if (fc["480p_1s"]) parts.push(`480p 1 с ${fmtDur(fc["480p_1s"].seconds)}`);
+  if (fc["480p_5s"]) parts.push(`5 с ${fmtDur(fc["480p_5s"].seconds)}`);
+  if (fc.photo) parts.push(`фото ${fmtDur(fc.photo.seconds)}`);
+  return parts.length ? "Прогноз: " + parts.join(" · ") : "";
+}
+function variantOf(m, vid) { return m.variants.find((v) => v.id === vid) || m.variants[0]; }
+function renderCatalog(box, cat, opts) {
+  box.innerHTML = "";
+  const only = !opts.wizard && $("#catOnlyInstalled").checked;
+  for (const m of cat.models) {
+    if (only && !m.installed_variant && !m.variants.some((v) => v.partial || v.downloading || v.paused)) continue;
+    if (!m.supported || !m.variants.length) {
+      if (only) continue;
+      box.append(h("div", { class: "mcard" }, h("div", {}, h("div", { class: "mhead" }, h("div", { class: "mname" }, m.name)),
+        h("div", { class: "badges" }, h("span", { class: "badge" }, m.kind === "video" ? "Видео" : "Фото"), m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null, censorBadge(m.censorship)),
+        m.pros.length ? h("ul", { class: "pros" }, m.pros.map((p) => h("li", {}, p))) : null, m.cons.length ? h("ul", { class: "cons" }, m.cons.map((p) => h("li", {}, p))) : null),
+        h("div", { class: "mside" }, h("span", { class: "verdict no" }, "Недоступна в приложении"), m.unsupported_reason ? h("div", { class: "muted small" }, m.unsupported_reason) : null,
+          (m.links || [])[0] ? h("button", { class: "btn", onclick: () => api("/api/open_url", { url: m.links[0] }) }, "Открыть страницу") : null)));
+      continue;
+    }
+    const vid = opts.wizard ? (WZ.sel[m.id] ? WZ.sel[m.id].variant : m.selected_variant) : (m.installed_variant || m.selected_variant);
+    const v = variantOf(m, vid);
+    const card = h("div", { class: "mcard", dataset: { model: m.id } });
+    const head = h("div", { class: "mhead" }, h("div", { class: "mname" }, m.name));
+    const badges = h("div", { class: "badges" },
+      h("span", { class: "badge" }, m.kind === "video" ? "Видео" : m.kind === "image" ? "Фото" : m.kind || ""),
+      m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null,
+      m.license ? h("span", { class: "badge", title: "Лицензия" }, m.license) : null,
+      censorBadge(m.censorship));
+    if (m.installed_variant) badges.append(h("span", { class: "badge ok" }, "Установлена"));
+    else if (v && v.partial) badges.append(h("span", { class: "badge warn" }, "Частично скачана"));
+    if (m.variants.some((x) => x.update)) badges.append(h("span", { class: "badge warn" }, "Доступно обновление"));
+    const left = h("div", {}, head, badges);
+    if (m.description) left.append(h("p", { class: "muted" }, m.description));
+    if (m.censorship && m.censorship.note) left.append(h("div", { class: "muted small mt" }, m.censorship.note));
+    if (m.pros.length) left.append(h("ul", { class: "pros" }, m.pros.map((p) => h("li", {}, p))));
+    if (m.cons.length) left.append(h("ul", { class: "cons" }, m.cons.map((p) => h("li", {}, p))));
+    const side = h("div", { class: "mside" });
+    const vsel = h("select", { "aria-label": "Вариант" });
+    for (const x of m.variants) vsel.append(h("option", { value: x.id, title: `${x.title} — ${fmtGB(x.size_gb)} — ${x.verdict.text}` }, `${x.installed ? "✓ " : ""}${x.title} — ${fmtGB(x.size_gb)}`));
+    vsel.title = `${v.title} — ${fmtGB(v.size_gb)} — ${v.verdict.text}`;
+    vsel.value = v.id;
+    vsel.onchange = async () => {
+      if (opts.wizard) { WZ.sel[m.id] = { ...(WZ.sel[m.id] || { on: false }), variant: vsel.value }; renderCatalog(box, cat, opts); updateWzTotal(); }
+      else { await api("/api/models/select_variant", { model_id: m.id, variant_id: vsel.value }); m.selected_variant = vsel.value; if (!m.installed_variant) refreshCatalog(); else renderCatalog(box, cat, opts); }
+    };
+    if (m.variants.length > 1) side.append(vsel); else side.append(h("div", { class: "small" }, `${v.title} — ${fmtGB(v.size_gb)}`));
+    side.append(h("div", {}, h("span", { class: "verdict " + v.verdict.level }, v.verdict.text), v.verdict.reason ? h("div", { class: "muted small" }, v.verdict.reason) : null));
+    const fct = forecastText(m.forecast);
+    if (fct && v.verdict.level !== "no") side.append(h("div", { class: "mfc" }, fct));
+    if (v.note) side.append(h("div", { class: "muted small" }, v.note));
+    const files = h("details", { class: "mfiles" }, h("summary", {}, `Файлы (${v.files.length})`),
+      v.files.map((f) => h("div", {}, `${f.installed ? "✓" : "·"} ${f.filename} — ${fmtGB(f.size_gb)}` + (f.installed && f.source && f.source !== "download" ? " (подключён)" : "") + (f.update ? " — есть обновление" : ""))));
+    side.append(files);
+    // прогресс
+    const dls = v.files.map((f) => f.download).filter(Boolean).filter((d) => d.status !== "done");
+    if (dls.length) {
+      const tot = dls.reduce((a, d) => a + (d.total || 0), 0), done = dls.reduce((a, d) => a + (d.done || 0), 0);
+      side.append(h("div", { class: "progress", dataset: { prog: m.id } }, h("div", { class: "bar", style: `width:${tot ? (100 * done) / tot : 0}%` })));
+      side.append(h("div", { class: "muted small", dataset: { progtxt: m.id } }, ""));
+    }
+    if (v.error) side.append(h("div", { class: "note err" }, v.error));
+    const acts = h("div", { class: "mactions" });
+    if (v.manual) {
+      const mf = v.files.find((f) => f.manual && !f.installed);
+      if (mf && mf.repo_url) acts.append(h("button", { class: "btn", onclick: () => api("/api/open_url", { url: mf.repo_url }) }, "Открыть страницу"));
+      acts.append(h("button", { class: "btn", onclick: () => attachManual(m, v) }, "Подключить скачанный файл…"));
+    }
+    if (opts.wizard) {
+      if (!v.installed && !v.manual) {
+        const on = WZ.sel[m.id] ? WZ.sel[m.id].on : false;
+        const cb = h("input", { type: "checkbox", checked: on || undefined });
+        cb.onchange = () => { WZ.sel[m.id] = { variant: vsel.value || v.id, on: cb.checked }; card.classList.toggle("sel", cb.checked); updateWzTotal(); };
+        acts.append(h("label", { class: "check btn" }, cb, v.need_gb ? `Скачать (${fmtGB(v.need_gb)})` : "Скачать"));
+        card.classList.toggle("sel", on);
+      } else if (v.installed) acts.append(h("span", { class: "badge ok" }, "Уже есть"));
+    } else {
+      if (v.downloading) acts.append(h("button", { class: "btn", onclick: () => v.files.forEach((f) => f.download && api("/api/downloads/pause", { file_id: f.id })) }, "Пауза"));
+      if (v.paused || v.error) acts.append(h("button", { class: "btn primary", onclick: () => v.files.forEach((f) => f.download && api("/api/downloads/resume", { file_id: f.id })) }, "Продолжить"));
+      if (v.downloading || v.paused || v.error) acts.append(h("button", { class: "btn", onclick: async () => { if (await confirmDlg("Отменить загрузку и удалить недокачанные части?", "Отменить загрузку", true)) v.files.forEach((f) => f.download && api("/api/downloads/cancel", { file_id: f.id })); } }, "Отменить"));
+      if (!v.installed && !v.downloading && !v.paused && !v.manual && !v.error) acts.append(h("button", { class: "btn primary", disabled: v.verdict.level === "no" ? undefined : undefined, onclick: () => downloadModel(m, v) }, v.need_gb ? `Скачать (${fmtGB(v.need_gb)})` : "Скачать"));
+      if (v.update) acts.append(h("button", { class: "btn primary", onclick: () => api("/api/updates/apply", { file_ids: v.files.filter((f) => f.update).map((f) => f.id) }).then(() => toast("Обновление добавлено в загрузки", "ok")) }, "Обновить"));
+      if (v.installed || v.partial) acts.append(h("button", { class: "btn", onclick: () => deleteModel(m, v) }, "Удалить"));
+    }
+    side.append(acts);
+    // дополнительные модули (управление глубиной, первый+последний кадр, ускоряющие LoRA)
+    if ((m.extras || []).length) {
+      const exBox = h("div", { class: "mfiles" }, h("div", { class: "muted small" }, "Дополнительно:"));
+      for (const ex of m.extras) {
+        const line = h("div", { class: "row gap wrap", style: "margin:4px 0" });
+        if (opts.wizard) {
+          if (ex.installed) line.append(h("span", { class: "badge ok" }, "есть"), h("span", {}, ex.title));
+          else {
+            const sel = WZ.sel[m.id] = WZ.sel[m.id] || { variant: v.id, on: false };
+            if (!sel.extras) sel.extras = (m.extras || []).filter((e) => e.default_selected && !e.installed).map((e) => e.id);
+            const cb = h("input", { type: "checkbox", checked: sel.extras.includes(ex.id) ? true : undefined });
+            cb.onchange = () => { sel.extras = cb.checked ? [...new Set([...sel.extras, ex.id])] : sel.extras.filter((x) => x !== ex.id); updateWzTotal(); };
+            line.append(h("label", { class: "check" }, cb, ex.need_gb ? `${ex.title} (${fmtGB(ex.need_gb)})` : ex.title));
+          }
+        } else {
+          line.append(h("span", { class: "grow" }, ex.title + ` — ${fmtGB(ex.size_gb)}`));
+          if (ex.installed) line.append(h("span", { class: "badge ok" }, "установлено"), h("button", { class: "btn small", onclick: async () => { if (await confirmDlg(`Удалить «${ex.title}»?`, "Удалить", true)) { await api("/api/models/delete", { model_id: m.id, extra_id: ex.id }); refreshCatalog(); loadInstalled(); } } }, "Удалить"));
+          else if (ex.downloading) line.append(h("span", { class: "badge warn" }, "загружается"));
+          else if (ex.paused) line.append(h("button", { class: "btn small", onclick: () => ex.files.forEach((f) => api("/api/downloads/resume", { file_id: f.id })) }, "Продолжить"));
+          else line.append(h("button", { class: "btn small", onclick: async () => { await api("/api/models/download", { model_id: m.id, extras: [ex.id] }); toast("Добавлено в загрузки", "ok"); refreshCatalog(); } }, ex.need_gb ? `Скачать (${fmtGB(ex.need_gb)})` : "Скачать"));
+        }
+        exBox.append(line);
+      }
+      side.append(exBox);
+    }
+    card.append(left, side);
+    box.append(card);
+  }
+  if (!box.children.length) box.append(h("div", { class: "muted" }, only ? "Нет установленных моделей." : "Каталог пуст."));
+}
+function updateCatalogProgress(d) {
+  if (!S.catalog) return;
+  const by = {}; for (const i of d.items) by[i.file_id] = i;
+  for (const m of S.catalog.models) {
+    const el = $(`[data-prog="${m.id}"] .bar`); if (!el || !m.variants.length) continue;
+    const v = variantOf(m, m.installed_variant || m.selected_variant);
+    const its = v.files.map((f) => by[f.id]).filter(Boolean);
+    const tot = its.reduce((a, x) => a + (x.total || 0), 0), done = its.reduce((a, x) => a + (x.done || 0), 0);
+    const sp = its.reduce((a, x) => a + (x.speed || 0), 0);
+    el.style.width = (tot ? (100 * done) / tot : 0) + "%";
+    const t = $(`[data-progtxt="${m.id}"]`);
+    if (t) t.textContent = `${fmtBytes(done)} из ${fmtBytes(tot)}` + (sp ? ` · ${fmtBytes(sp)}/с · осталось ${fmtDur((tot - done) / sp)}` : "");
+  }
+}
+async function downloadModel(m, v) {
+  if (v.verdict.level === "no" && !(await confirmDlg(`На этом компьютере модель не запустится (${v.verdict.reason}). Всё равно скачать?`, "Скачать"))) return;
+  const free = S.settings ? S.settings.models_free_gb : null;
+  if (free !== null && free !== undefined && v.need_gb > free) { toast(`Не хватает места: нужно ${fmtGB(v.need_gb)}, свободно ${fmtGB(free)}`, "err"); return; }
+  const r = await api("/api/models/download", { model_id: m.id, variant_id: v.id });
+  if (r.manual && r.manual.length) toast("Часть файлов нужно скачать вручную со страницы модели", "err");
+  toast("Добавлено в загрузки", "ok"); refreshCatalog();
+}
+async function deleteModel(m, v) {
+  if (!(await confirmDlg(`Удалить «${m.name} — ${v.title}»? Общие файлы, нужные другим моделям, останутся. Файлы, подключённые из чужих папок, будут только отключены.`, "Удалить", true))) return;
+  const r = await api("/api/models/delete", { model_id: m.id, variant_id: v.id });
+  toast(`Удалено файлов: ${r.removed.length}` + (r.detached.length ? `, отключено: ${r.detached.length}` : "") + (r.kept_shared.length ? `, оставлено общих: ${r.kept_shared.length}` : ""), "ok");
+  refreshCatalog(); loadInstalled();
+}
+async function attachManual(m, v) {
+  const f = v.files.find((x) => x.manual && !x.installed) || v.files.find((x) => !x.installed);
+  if (!f) return;
+  const path = await pickFile("", `Файл ${f.filename}`);
+  if (!path) return;
+  const name = path.split(/[\\/]/).pop();
+  if (name.toLowerCase() !== f.filename.toLowerCase() && !(await confirmDlg(`Имя файла «${name}» отличается от ожидаемого «${f.filename}». Подключить всё равно?`, "Подключить"))) return;
+  const act = await modal("Как подключить файл", h("p", {}, "Оставить файл на месте или перенести его в папку моделей GenStudio?"),
+    [{ text: "Отмена", value: null }, { text: "Скопировать", value: "copy" }, { text: "Переместить", value: "move" }, { text: "Оставить на месте", value: "attach", cls: "primary" }]);
+  if (!act) return;
+  const r = await api("/api/models/attach_file", { file_id: f.id, path, action: act });
+  if (r.errors && r.errors.length) toast(r.errors.join("; "), "err"); else toast(act === "attach" ? "Файл подключён" : "Файл переносится…", "ok");
+  refreshCatalog(); loadInstalled();
+}
+function renderDownloads(d) {
+  const box = $("#dlList"); if (!box) return;
+  const items = d.items || [];
+  setVisible($("#dlPanel"), items.length > 0);
+  box.innerHTML = "";
+  const stTxt = { queued: "В очереди", downloading: "Загрузка", paused: "Пауза", done: "Готово", error: "Ошибка" };
+  for (const i of items) {
+    const row = h("div", { class: "dl-item" }, h("div", { class: "nm" }, i.title),
+      h("div", { class: "row gap wrap" },
+        i.status === "downloading" || i.status === "queued" ? h("button", { class: "btn small", onclick: () => api("/api/downloads/pause", { file_id: i.file_id }) }, "Пауза") : null,
+        i.status === "paused" || i.status === "error" ? h("button", { class: "btn small primary", onclick: () => api("/api/downloads/resume", { file_id: i.file_id }) }, "Продолжить") : null,
+        i.status !== "done" ? h("button", { class: "btn small", onclick: () => api("/api/downloads/cancel", { file_id: i.file_id }) }, "Отменить") : null),
+      h("div", { class: "progress" }, h("div", { class: "bar", style: `width:${i.percent || (i.status === "done" ? 100 : 0)}%` })),
+      h("div", { class: "st" }, `${stTxt[i.status] || i.status} · ${fmtBytes(i.done)} из ${fmtBytes(i.total)}` +
+        (i.status === "downloading" && i.speed ? ` · ${fmtBytes(i.speed)}/с · осталось ${fmtDur(i.eta)}` : "") + (i.error ? ` · ${i.error}` : "")));
+    box.append(row);
+  }
+}
+$("#dlPauseAll").onclick = () => api("/api/downloads/pause", {});
+$("#dlResumeAll").onclick = () => api("/api/downloads/resume", {});
+$("#dlClear").onclick = () => api("/api/downloads/clear", {});
+$("#catOnlyInstalled").onchange = () => S.catalog && renderCatalog($("#catalogList"), S.catalog, { wizard: false });
+$("#catCheckUpd").onclick = async (e) => {
+  e.target.disabled = true;
+  try { const r = await api("/api/updates/check", {}); const n = Object.keys(r.files || {}).length; toast(n ? `Найдено обновлений файлов: ${n}` : "Все модели актуальны", "ok"); refreshCatalog(); }
+  finally { e.target.disabled = false; }
+};
+
+// ---------- папки других программ ----------
+function renderExtraDirs() {
+  const box = $("#extraDirs"); box.innerHTML = "";
+  const s = S.settings; if (!s) return;
+  for (const ex of s.extra_model_dirs || []) {
+    box.append(h("div", { class: "list-row" }, h("div", { class: "p" }, ex.path, h("div", { class: "muted small" }, `${ex.layout === "forge" ? "Forge/A1111" : "ComfyUI"}: ` + Object.keys(ex.types || {}).join(", "))),
+      h("button", { class: "btn small", onclick: async () => { await api("/api/extra_dirs/remove", { path: ex.path }); await reloadSettings(); refreshCatalog(); } }, "Отключить")));
+  }
+}
+$("#extraAdd").onclick = async () => {
+  const p = await pickFolder("", "Папка моделей другой программы"); if (!p) return;
+  const r = await api("/api/extra_dirs/add", { path: p });
+  toast(r.layout === "flat" ? `Подключено файлов: ${r.attached}` : `Папка подключена (${r.layout === "forge" ? "Forge" : "ComfyUI"}), узнано моделей каталога: ${r.matched}`, "ok");
+  await reloadSettings(); refreshCatalog(); loadInstalled(); loadLoras();
+};
+
+// ---------- свои веса ----------
+function renderCustom() {
+  const box = $("#customList"); box.innerHTML = "";
+  const s = S.settings; if (!s) return;
+  const names = {}; if (S.catalog) for (const m of S.catalog.models) names[m.id] = m.name;
+  for (const c of s.custom_models || []) {
+    box.append(h("div", { class: "list-row" }, h("div", { class: "p" }, c.name, h("div", { class: "muted small" }, `на основе ${names[c.base_model_id] || c.base_model_id} · ${c.path}`)),
+      h("button", { class: "btn small", onclick: async () => { await api("/api/custom_models/remove", { id: c.id }); await reloadSettings(); renderCustom(); loadInstalled(); } }, "Убрать")));
+  }
+}
+$("#customAdd").onclick = async () => {
+  const path = await pickFile("", "Файл своих весов (.safetensors / .gguf)"); if (!path) return;
+  if (!S.catalog) S.catalog = await api("/api/catalog");
+  const base = h("select", {}, S.catalog.models.map((m) => h("option", { value: m.id }, m.name)));
+  const name = h("input", { type: "text", value: path.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), class: "grow" });
+  const dir = h("select", {}, h("option", { value: "diffusion_models" }, "Только основная модель (diffusion_models)"), h("option", { value: "checkpoints" }, "Чекпойнт целиком (checkpoints)"));
+  const act = h("select", {}, h("option", { value: "attach" }, "Оставить на месте"), h("option", { value: "copy" }, "Скопировать в папку моделей"), h("option", { value: "move" }, "Переместить в папку моделей"));
+  const body = h("div", {}, h("p", { class: "muted" }, path),
+    h("div", { class: "field" }, h("label", {}, "Архитектура (модель каталога)"), base),
+    h("div", { class: "field" }, h("label", {}, "Название"), name),
+    h("div", { class: "field" }, h("label", {}, "Тип файла"), dir),
+    h("div", { class: "field" }, h("label", {}, "Как подключить"), act),
+    h("p", { class: "muted small" }, "Веса должны быть той же архитектуры, что и выбранная модель каталога: остальные файлы (VAE, энкодер) возьмутся от неё."));
+  const ok = await modal("Свои веса", body, [{ text: "Отмена", value: false }, { text: "Добавить", value: true, cls: "primary" }]);
+  if (!ok) return;
+  const r = await api("/api/custom_models/add", { path, base_model_id: base.value, name: name.value, dir: dir.value, action: act.value });
+  if (r.errors && r.errors.length) toast(r.errors.join("; "), "err"); else toast("Добавлено", "ok");
+  await reloadSettings(); renderCustom(); loadInstalled();
+};
+$("#loraImport").onclick = async () => {
+  const path = await pickFile("", "Файл LoRA"); if (!path) return;
+  const act = await modal("Добавить LoRA", h("p", {}, path), [{ text: "Отмена", value: null }, { text: "Скопировать в папку моделей", value: "copy" }, { text: "Оставить на месте", value: "attach", cls: "primary" }]);
+  if (!act) return;
+  const r = await api("/api/import/apply", { items: [{ path, kind: "lora", action: act }] });
+  if (r.errors && r.errors.length) toast(r.errors.join("; "), "err"); else toast("LoRA добавлена", "ok");
+  loadLoras();
+};
+
+// ---------- импорт (общий блок для мастера и вкладки «Модели») ----------
+function makeImportBox(root) {
+  const folders = [];
+  const list = h("div", { class: "imp-folders" });
+  const res = h("div", {});
+  const renderFolders = () => {
+    list.innerHTML = "";
+    for (const f of folders) list.append(h("div", { class: "list-row" }, h("div", { class: "p" }, f), h("button", { class: "btn small", onclick: () => { folders.splice(folders.indexOf(f), 1); renderFolders(); } }, "Убрать")));
+  };
+  const addBtn = h("button", { class: "btn", onclick: async () => { const p = await pickFolder("", "Папка с моделями"); if (p && !folders.includes(p)) { folders.push(p); renderFolders(); } } }, "Добавить папку…");
+  const scanBtn = h("button", { class: "btn primary", onclick: async () => {
+    if (!folders.length) { toast("Сначала добавьте папку", "err"); return; }
+    scanBtn.disabled = true; scanBtn.textContent = "Поиск…";
+    try { renderScan(await api("/api/import/scan", { paths: folders })); } finally { scanBtn.disabled = false; scanBtn.textContent = "Найти модели"; }
+  } }, "Найти модели");
+  root.append(list, h("div", { class: "row gap wrap" }, addBtn, scanBtn), res);
+  const renderScan = (r) => {
+    res.innerHTML = "";
+    if (r.errors.length) res.append(h("div", { class: "note warn" }, r.errors.join("\n")));
+    res.append(h("div", { class: "muted small mt" }, `Просмотрено файлов: ${r.scanned}. Узнано: ${r.matched.length}, LoRA: ${r.loras.length}, не распознано: ${r.unknown.length}.`));
+    const rows = [];
+    const actSel = (def = "attach") => { const s = h("select", {}, h("option", { value: "attach" }, "Подключить на месте"), h("option", { value: "move" }, "Переместить"), h("option", { value: "copy" }, "Скопировать"), h("option", { value: "skip" }, "Пропустить")); s.value = def; return s; };
+    if (r.matched.length) {
+      const t = h("table", { class: "imp-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Файл"), h("th", {}, "Модель"), h("th", {}, "Действие"))));
+      const tb = h("tbody");
+      for (const m of r.matched) {
+        const s = actSel(m.installed || m.already ? "skip" : "attach");
+        rows.push(() => s.value !== "skip" && { path: m.path, kind: "catalog", file_id: m.file_id, action: s.value });
+        tb.append(h("tr", {}, h("td", {}, m.name, h("div", { class: "muted small" }, `${fmtGB(m.size_gb)} · ${m.path}`)),
+          h("td", {}, (m.models || []).join(", ") || m.file_id, m.size_ok === null ? h("div", { class: "muted small" }, "размер не проверен") : null, m.installed ? h("div", { class: "muted small" }, "уже установлен") : null), h("td", {}, s)));
+      }
+      t.append(tb); res.append(h("div", { class: "imp-section" }, h("h3", {}, "Модели из каталога"), t));
+    }
+    if (r.loras.length) {
+      const t = h("table", { class: "imp-table" }, h("thead", {}, h("tr", {}, h("th", {}, "LoRA"), h("th", {}, "Действие"))));
+      const tb = h("tbody");
+      for (const l of r.loras) {
+        const s = actSel(l.already ? "skip" : "attach");
+        rows.push(() => s.value !== "skip" && { path: l.path, kind: "lora", action: s.value });
+        tb.append(h("tr", {}, h("td", {}, l.name, h("div", { class: "muted small" }, `${fmtGB(l.size_gb)} · ${l.path}`)), h("td", {}, s)));
+      }
+      t.append(tb); res.append(h("div", { class: "imp-section" }, h("h3", {}, "LoRA"), t));
+    }
+    if (r.unknown.length) {
+      const t = h("table", { class: "imp-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Файл"), h("th", {}, "Тип"), h("th", {}, "Действие"))));
+      const tb = h("tbody");
+      const types = (S.boot && S.boot.type_titles) || {};
+      const models = (S.catalog || WZ.catalog || { models: [] }).models;
+      for (const u of r.unknown) {
+        const ty = h("select", {}, h("option", { value: "" }, "— выберите тип —"), Object.entries(types).map(([k, v]) => h("option", { value: k }, v)),
+          h("option", { value: "custom" }, "Свои веса для модели каталога…"));
+        ty.value = u.guess || "";
+        const base = h("select", { class: "hidden" }, models.map((m) => h("option", { value: m.id }, m.name)));
+        ty.onchange = () => setVisible(base, ty.value === "custom");
+        const s = actSel(u.already ? "skip" : "skip");
+        ty.addEventListener("change", () => { if (ty.value && s.value === "skip") s.value = "attach"; });
+        rows.push(() => s.value !== "skip" && ty.value && (ty.value === "custom"
+          ? { path: u.path, kind: "custom", base_model_id: base.value, action: s.value }
+          : { path: u.path, kind: ty.value === "loras" ? "lora" : "manual", dir: ty.value, action: s.value }));
+        tb.append(h("tr", {}, h("td", {}, u.name, h("div", { class: "muted small" }, `${fmtGB(u.size_gb)} · ${u.path}`), u.note ? h("div", { class: "muted small" }, u.note) : null),
+          h("td", {}, ty, base, u.guess_reason ? h("div", { class: "muted small" }, "Предположение: " + u.guess_reason) : null), h("td", {}, s)));
+      }
+      t.append(tb); res.append(h("div", { class: "imp-section" }, h("h3", {}, "Не распознаны"), h("p", { class: "muted small" }, "Укажите тип вручную, если хотите использовать эти файлы."), t));
+    }
+    if (rows.length) {
+      const apply = h("button", { class: "btn primary mt", onclick: async () => {
+        const items = rows.map((f) => f()).filter(Boolean);
+        if (!items.length) { toast("Ничего не выбрано", "err"); return; }
+        if (items.some((i) => i.action !== "attach") && !(S.settings && S.settings.models_dir) && !WZ.modelsDir()) { toast("Сначала выберите папку моделей", "err"); return; }
+        if (WZ.active && WZ.modelsDir() && !(S.settings && S.settings.models_dir)) await api("/api/settings", { models_dir: WZ.modelsDir() });
+        const r2 = await api("/api/import/apply", { items });
+        toast(`Подключено: ${r2.attached}` + (r2.jobs.length ? `, переносится: ${r2.jobs.length}` : "") + (r2.errors.length ? `. Ошибки: ${r2.errors.join("; ")}` : ""), r2.errors.length ? "err" : "ok");
+        apply.disabled = true;
+        await reloadSettings(); if (WZ.active) WZ.reloadCatalog(); else refreshCatalog(); loadInstalled(); loadLoras();
+      } }, "Применить");
+      res.append(apply);
+    }
+  };
+}
+let importJobsShown = null;
+function renderImportJobs(jobs) {
+  if (importJobsShown === null) { importJobsShown = new Set(jobs.filter((j) => j.status !== "running").map((j) => j.id)); }
+  for (const j of jobs) {
+    if (j.status === "done" && !importJobsShown.has(j.id)) { importJobsShown.add(j.id); toast(`Файл ${j.title} ${j.action === "move" ? "перемещён" : "скопирован"}`, "ok"); refreshCatalog(); loadInstalled(); }
+    if (j.status === "error" && !importJobsShown.has(j.id)) { importJobsShown.add(j.id); toast(`Не удалось перенести ${j.title}: ${j.error}`, "err"); }
+  }
+  const run = jobs.filter((j) => j.status === "running");
+  if (run.length) { const p = $("#dlPill"); const t = run.reduce((a, j) => a + j.total, 0), d = run.reduce((a, j) => a + j.done, 0); if (!p.textContent) { p.innerHTML = ""; p.append(h("span", { class: "dot warn" }), `Перенос файлов ${t ? Math.round((100 * d) / t) : 0}%`); } }
+}
+
+// ====================== НАСТРОЙКИ ======================
+async function reloadSettings() { S.settings = await api("/api/settings", undefined, { quiet: true }); return S.settings; }
+async function renderSettings() {
+  const s = await reloadSettings();
+  if (document.activeElement !== $("#setModelsDir")) $("#setModelsDir").value = s.models_dir || "";
+  if (document.activeElement !== $("#setOutDir")) $("#setOutDir").value = s.output_dir || "";
+  $("#setModelsFree").textContent = s.models_free_gb !== null ? `Свободно: ${fmtGB(s.models_free_gb)}` : "";
+  $("#setOutFree").textContent = s.output_free_gb !== null ? `Свободно: ${fmtGB(s.output_free_gb)}` : "";
+  $("#setCatalogUrl").value = s.catalog_url || "";
+  $("#tokenInfo").textContent = s.hf_token_set ? "Токен сохранён." : "Токен не задан.";
+  const ad = $("#attachedDirs"); ad.innerHTML = "";
+  const types = (S.boot && S.boot.type_titles) || {};
+  for (const [t, list] of Object.entries(s.attached_dirs || {})) for (const p of list) {
+    ad.append(h("div", { class: "list-row" }, h("div", { class: "p" }, `${types[t] || t}: ${p}`), h("button", { class: "btn small", onclick: async () => { await api("/api/attached_dirs/remove", { dir: t, path: p }); renderSettings(); } }, "Отключить")));
+  }
+  if (!ad.children.length) ad.textContent = "Нет";
+  renderHw();
+  renderEngineInfo();
+  fillCalibSelect();
+  $("#calibInfo").textContent = s.calibrated ? "Прогноз уточнён замерами на этом компьютере." : "Замеров ещё не было — прогноз по таблице видеокарт.";
+}
+function renderHw() {
+  const hw = S.hw; if (!hw) return;
+  const g = hw.gpu;
+  const kv = $("#hwInfo"); kv.innerHTML = "";
+  const add = (k, v) => kv.append(h("div", {}, k), h("div", {}, v ?? "—"));
+  add("Видеокарта", g ? g.name : "не найдена");
+  if (g) {
+    add("Видеопамять", g.vram_gb ? fmtGB(g.vram_gb) : g.unified ? "общая с ОЗУ" : "—");
+    if (g.vendor === "nvidia") { add("Архитектура", `${g.arch_name || ""} ${g.arch ? "(" + g.arch + ")" : ""}`); add("Драйвер", `${g.driver || "—"}` + (hw.cuda ? ` · CUDA ${hw.cuda}` : "")); }
+    else add("Драйвер", g.driver || "—");
+  }
+  add("ОЗУ", fmtGB(hw.ram_gb));
+  add("Процессор", hw.cpu);
+  const t = hw.flavor_titles || {};
+  add("Сборка движка", (t[hw.engine_flavor] || hw.engine_flavor || "неизвестно") + (hw.flavor_mismatch ? ` (нужна: ${t[hw.expected_flavor] || hw.expected_flavor})` : ""));
+  const w = $("#hwWarn"); w.innerHTML = "";
+  for (const x of hw.warnings || []) w.append(h("div", { class: "note warn" }, x));
+  if (hw.capability && hw.capability.level !== "ok") w.append(h("div", { class: "note " + (hw.capability.level === "no" ? "err" : "warn") }, hw.capability.reason));
+}
+async function renderEngineInfo() {
+  const st = S.live; if (!st) return;
+  const e = st.engine, u = st.updates || {};
+  const kv = $("#engineInfo"); kv.innerHTML = "";
+  const add = (k, v) => kv.append(h("div", {}, k), h("div", {}, v ?? "—"));
+  const stTxt = { ready: "готов", starting: "запускается", stopped: "остановлен", missing: "не найден", error: "ошибка", external: e.ready ? "подключён (внешний)" : "подключение…" };
+  add("Состояние", (stTxt[e.status] || e.status) + (e.error ? " — " + e.error : ""));
+  add("Версия ComfyUI", u.engine_version || "—");
+  const eu = u.engine || {};
+  add("Последняя версия", eu.latest ? eu.latest + (eu.available ? " — доступно обновление" : " — актуально") : "не проверялась");
+  add("Проверка обновлений", u.last_check ? fmtDate(u.last_check) : "ещё не было");
+  add("Папка движка", e.engine_dir);
+  $("#engUpdate").disabled = !!(st.engine_task && st.engine_task.running) || e.status === "external";
+  $("#engReinstall").disabled = !!(st.engine_task && st.engine_task.running) || e.status === "external";
+  $("#engUpdate").classList.toggle("primary", !!eu.available);
+  $("#engReinstall").classList.toggle("primary", !!(S.hw && S.hw.flavor_mismatch));
+  const lg = $("#engLog");
+  if (st.engine_task && (st.engine_task.running || st.engine_task.rc !== null)) {
+    if (!S._logBusy) {
+      S._logBusy = true;
+      try { const l = await api("/api/engine/task_log", undefined, { quiet: true }); lg.textContent = l.log + (l.rc !== null && !l.running ? `\n— Завершено, код ${l.rc}` : ""); lg.scrollTop = lg.scrollHeight; setVisible(lg, true); }
+      catch (err) { /* */ } finally { S._logBusy = false; }
+    }
+  }
+}
+$("#engCheck").onclick = async (e) => { e.target.disabled = true; try { await api("/api/updates/check", {}); toast("Проверка завершена", "ok"); renderEngineInfo(); } finally { e.target.disabled = false; } };
+$("#engUpdate").onclick = async () => { if (await confirmDlg("Обновить движок ComfyUI? Он будет остановлен на время обновления.", "Обновить")) { await api("/api/engine/update", {}); setVisible($("#engLog"), true); } };
+$("#engRestart").onclick = () => api("/api/engine/restart", {}).then(() => toast("Движок перезапускается", "ok"));
+$("#engReinstall").onclick = reinstallEngine;
+$("#hwRefresh").onclick = async () => { S.hw = await api("/api/hardware?refresh=1"); renderHw(); renderBanners(); loadInstalled(); toast("Железо определено заново", "ok"); };
+$("#setupAgain").onclick = () => openWizard();
+$("#openLogs").onclick = () => api("/api/open", { path: S.settings.appdata + (S.settings.appdata.includes("\\") ? "\\logs" : "/logs") });
+$$("[data-pick]").forEach((b) => (b.onclick = async () => { const inp = $("#" + b.dataset.pick); const p = await pickFolder(inp.value); if (p) inp.value = p; }));
+$$("[data-open]").forEach((b) => (b.onclick = () => { const v = $("#" + b.dataset.open).value; if (v) api("/api/open", { path: v }); }));
+$("#setSaveDirs").onclick = async () => {
+  await api("/api/settings", { models_dir: $("#setModelsDir").value.trim(), output_dir: $("#setOutDir").value.trim() });
+  toast("Папки сохранены, движок перезапускается", "ok"); renderSettings(); loadInstalled();
+};
+$("#setTokenSave").onclick = async () => { await api("/api/settings", { hf_token: $("#setToken").value.trim() }); $("#setToken").value = ""; toast("Сохранено", "ok"); renderSettings(); };
+$("#setCatalogSave").onclick = async () => { await api("/api/settings", { catalog_url: $("#setCatalogUrl").value.trim() }); toast("Сохранено", "ok"); };
+function fillCalibSelect() {
+  const s = $("#calibModel"); const cur = s.value; s.innerHTML = "";
+  const vids = S.installed.filter((m) => m.modes.some((x) => x.is_video));
+  for (const m of vids) s.append(h("option", { value: m.id }, m.name));
+  if (!vids.length) s.append(h("option", { value: "" }, "нет установленных видеомоделей"));
+  if (cur) s.value = cur;
+  $("#calibRun").disabled = !vids.length;
+}
+$("#calibRun").onclick = async () => { await api("/api/calibrate", { model_id: $("#calibModel").value }); $("#calibInfo").textContent = "Замер запущен…"; };
+$("#calibReset").onclick = async () => { if (await confirmDlg("Сбросить замеры скорости для этого компьютера?", "Сбросить")) { await api("/api/calibration/reset", {}); renderSettings(); estimate(); } };
+
+// ====================== МАСТЕР ======================
+const WZ = {
+  active: false, step: 0, info: null, catalog: null, sel: {},
+  modelsDir: () => $("#wzModelsDir").value.trim(),
+  async reloadCatalog() { WZ.catalog = await api("/api/catalog"); renderCatalog($("#wzCatalog"), WZ.catalog, { wizard: true }); updateWzTotal(); },
+};
+async function openWizard() {
+  WZ.active = true; WZ.step = 0;
+  setVisible($("#wizard"), true);
+  $("#wzHw").innerHTML = '<div class="muted">Определяем железо…</div>';
+  const info = await api("/api/setup/info");
+  WZ.info = info; WZ.catalog = info.catalog; S.hw = info.hardware;
+  // выбор моделей по умолчанию — только то, что пойдёт на этом железе
+  WZ.sel = {};
+  for (const m of info.catalog.models) {
+    const v = variantOf(m, m.selected_variant);
+    if (!v) continue;
+    WZ.sel[m.id] = { variant: v.id, on: !!(m.default_selected && !v.installed && !v.manual && v.verdict.level !== "no") };
+  }
+  renderWzHw(info.hardware);
+  $("#wzModelsDir").value = info.suggested_models_dir || "";
+  $("#wzOutDir").value = info.output_dir || "";
+  renderWzDisks(info.hardware.disks);
+  renderWzExisting(info.existing);
+  renderCatalog($("#wzCatalog"), WZ.catalog, { wizard: true });
+  wzGo(0);
+}
+function renderWzHw(hw) {
+  const box = $("#wzHw"); box.innerHTML = "";
+  const g = hw.gpu;
+  const card = (k, v, s) => box.append(h("div", { class: "hw-card" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v), s ? h("div", { class: "s" }, s) : null));
+  card("Видеокарта", g ? g.name : "не найдена", g ? (g.vendor === "nvidia" ? `${g.arch_name || ""} ${g.arch || ""}`.trim() : (g.vendor || "").toUpperCase()) : "генерация только на процессоре");
+  card("Видеопамять", g ? (g.vram_gb ? fmtGB(g.vram_gb) : g.unified ? "общая" : "—") : "—", g && g.unified ? "общая с ОЗУ" : "");
+  card("Драйвер", g ? g.driver || "—" : "—", g && g.vendor === "nvidia" ? (hw.driver_ok ? "поддерживает CUDA 13" : `нужен ${hw.min_driver}+`) : "");
+  card("ОЗУ", fmtGB(hw.ram_gb), hw.cpu);
+  const big = (hw.disks || []).reduce((a, d) => (d.free_gb > (a ? a.free_gb : -1) ? d : a), null);
+  if (big) card("Больше всего места", big.mount, `свободно ${fmtGB(big.free_gb)}`);
+  const w = $("#wzHwWarn"); w.innerHTML = "";
+  if (hw.capability && hw.capability.level !== "ok") w.append(h("div", { class: "note " + (hw.capability.level === "no" ? "err" : "warn") }, hw.capability.reason));
+  for (const x of hw.warnings || []) w.append(h("div", { class: "note warn" }, x));
+  if (hw.flavor_mismatch) w.append(h("div", { class: "note warn" }, "Установленный движок рассчитан на другую видеокарту. ", h("button", { class: "btn small primary", onclick: reinstallEngine }, "Переустановить движок под эту видеокарту")));
+}
+function renderWzDisks(disks) {
+  const box = $("#wzDisks"); box.innerHTML = "";
+  const cur = $("#wzModelsDir").value;
+  for (const d of disks || []) {
+    const used = d.total_gb ? 100 * (1 - d.free_gb / d.total_gb) : 0;
+    const on = cur && cur.toLowerCase().startsWith(d.mount.toLowerCase()) && (d.mount.length > 1 || true);
+    box.append(h("button", { class: "disk" + (on ? " on" : ""), onclick: () => {
+      const sep = d.mount.includes("\\") || /^[A-Z]:/i.test(d.mount) ? "\\" : "/";
+      $("#wzModelsDir").value = d.mount.replace(/[\\/]+$/, "") + sep + "GenStudio_Models";
+      renderWzDisks(disks); updateWzFree();
+    } }, h("div", { class: "dn" }, d.mount + (d.label ? ` (${d.label})` : "")), h("div", { class: "meter" }, h("div", { style: `width:${used}%` })),
+      h("div", { class: "df" }, `свободно ${fmtGB(d.free_gb)} из ${fmtGB(d.total_gb)}` + (d.kind === "removable" ? " · съёмный" : ""))));
+  }
+  updateWzFree();
+}
+function renderWzExisting(list) {
+  const box = $("#wzExisting"); box.innerHTML = "";
+  for (const l of list || []) {
+    box.append(h("div", { class: "note ok" }, `Найдена папка моделей GenStudio: ${l.path}` + (l.files ? ` (файлов: ${l.files})` : "") + ". ",
+      h("button", { class: "btn small primary", onclick: () => adoptFolder(l.path) }, "Использовать её")));
+  }
+}
+async function adoptFolder(p) {
+  const r = await api("/api/setup/adopt", { path: p });
+  $("#wzModelsDir").value = r.models_dir;
+  const i = $("#wzAdoptInfo"); i.textContent = `Папка подключена: найдено файлов моделей — ${r.files}.` + (r.had_library ? " Список моделей взят из папки." : "");
+  setVisible(i, true);
+  await WZ.reloadCatalog();
+  for (const m of WZ.catalog.models) if (m.installed_variant) WZ.sel[m.id] = { variant: m.installed_variant, on: false, extras: [] };
+  renderWzDisks(WZ.info.hardware.disks);
+}
+$("#wzAdopt").onclick = async () => { const p = await pickFolder("", "Папка GenStudio_Models"); if (p) adoptFolder(p); };
+$("#wzPickModels").onclick = async () => { const p = await pickFolder($("#wzModelsDir").value, "Папка моделей"); if (p) { $("#wzModelsDir").value = p; renderWzDisks(WZ.info.hardware.disks); } };
+$("#wzPickOut").onclick = async () => { const p = await pickFolder($("#wzOutDir").value, "Папка для результатов"); if (p) $("#wzOutDir").value = p; };
+$("#wzModelsDir").addEventListener("change", () => renderWzDisks(WZ.info.hardware.disks));
+const updateWzFree = debounce(async () => {
+  const p = $("#wzModelsDir").value; if (!p) return;
+  try { const r = await api("/api/fs/free?path=" + encodeURIComponent(p), undefined, { quiet: true }); WZ.free = r.free_gb; $("#wzModelsFree").textContent = r.free_gb !== null ? `Свободно на этом диске: ${fmtGB(r.free_gb)}` : ""; updateWzTotal(); } catch (e) { /* */ }
+}, 200);
+function wzSelectedFiles() {
+  const files = new Map();
+  for (const m of WZ.catalog.models) {
+    const s = WZ.sel[m.id]; if (!s || !s.on) continue;
+    const v = variantOf(m, s.variant);
+    if (!v) continue;
+    for (const f of v.files) if (!f.installed) files.set(f.id, f.size_gb);
+    const exSel = s.extras || (m.extras || []).filter((e) => e.default_selected && !e.installed).map((e) => e.id);
+    for (const ex of m.extras || []) if (exSel.includes(ex.id)) for (const f of ex.files) if (!f.installed) files.set(f.id, f.size_gb);
+  }
+  return files;
+}
+function updateWzTotal() {
+  const box = $("#wzTotal");
+  if (WZ.step !== 3) { box.textContent = ""; return; }
+  const files = wzSelectedFiles();
+  const tot = Array.from(files.values()).reduce((a, b) => a + b, 0);
+  const n = WZ.catalog.models.filter((m) => WZ.sel[m.id] && WZ.sel[m.id].on).length;
+  const free = WZ.free;
+  box.innerHTML = "";
+  box.append(`Выбрано моделей: ${n} · к скачиванию ${fmtGB(tot)}`);
+  if (free !== undefined && free !== null) {
+    box.append(` · свободно ${fmtGB(free)}`);
+    if (tot > free) box.append(h("div", { class: "note err" }, "Не хватает места на выбранном диске — выберите другой диск или меньше моделей."));
+    else if (tot > free * 0.9) box.append(h("div", { class: "note warn" }, "Место почти закончится."));
+  }
+  $("#wzNext").disabled = !!(free !== undefined && free !== null && tot > free);
+}
+function wzGo(step) {
+  WZ.step = step;
+  $$(".wz-page").forEach((p) => p.classList.toggle("on", +p.dataset.page === step));
+  $$("#wzSteps li").forEach((li) => { li.classList.toggle("on", +li.dataset.step === step); li.classList.toggle("done", +li.dataset.step < step); });
+  setVisible($("#wzBack"), step > 0);
+  setVisible($("#wzSkip"), step === 2 || step === 3);
+  $("#wzSkip").textContent = step === 3 ? "Ничего не скачивать" : "Пропустить";
+  $("#wzNext").textContent = step === 3 ? "Скачать и начать" : "Далее";
+  $("#wzNext").disabled = false;
+  if (step === 3) updateWzFree();
+  updateWzTotal();
+  $(".wizard").scrollTop = 0;
+}
+$("#wzBack").onclick = () => wzGo(Math.max(0, WZ.step - 1));
+$("#wzSkip").onclick = () => (WZ.step === 3 ? finishWizard(true) : wzGo(WZ.step + 1));
+$("#wzNext").onclick = async () => {
+  if (WZ.step === 1) {
+    const md = WZ.modelsDir(); if (!md) { toast("Выберите папку моделей", "err"); return; }
+    await api("/api/settings", { models_dir: md, output_dir: $("#wzOutDir").value.trim() });
+    await reloadSettings();
+    await WZ.reloadCatalog();
+  }
+  if (WZ.step === 2) await WZ.reloadCatalog();
+  if (WZ.step < 3) return wzGo(WZ.step + 1);
+  finishWizard(false);
+};
+async function finishWizard(none) {
+  const downloads = [];
+  if (!none) for (const m of WZ.catalog.models) {
+    const s = WZ.sel[m.id]; if (!s || !s.on) continue;
+    const exSel = s.extras || (m.extras || []).filter((e) => e.default_selected && !e.installed).map((e) => e.id);
+    downloads.push({ model_id: m.id, variant_id: s.variant, extras: exSel });
+  }
+  const r = await api("/api/setup/finish", { models_dir: WZ.modelsDir(), output_dir: $("#wzOutDir").value.trim(), downloads });
+  WZ.active = false;
+  setVisible($("#wizard"), false);
+  if (location.hash === "#setup") history.replaceState(null, "", "#create");
+  await reloadSettings();
+  if (r.added && r.added.length) { toast("Загрузка моделей началась", "ok"); switchTab("models"); }
+  else switchTab("create");
+}
+
+// ====================== закрытие окна во время генерации ======================
+GS.onCloseBlocked = async () => {
+  const ok = await confirmDlg("Идёт генерация. Закрыть GenStudio и прервать её?", "Закрыть", true);
+  if (ok && window.pywebview && window.pywebview.api.force_close) window.pywebview.api.force_close();
+};
+
+// ====================== старт ======================
+async function boot() {
+  let b;
+  for (let i = 0; i < 40; i++) {
+    try { b = await api("/api/boot", undefined, { quiet: true }); break; } catch (e) { await new Promise((r) => setTimeout(r, 500)); }
+  }
+  if (!b) { document.body.innerHTML = '<div class="empty"><h3>Не удалось связаться с приложением</h3></div>'; return; }
+  S.boot = b; S.hw = b.hardware; S.settings = b.config;
+  let saved = b.ui && Object.keys(b.ui).length ? b.ui : null;
+  if (!saved) { try { saved = JSON.parse(localStorage.getItem("gs_ui") || "null"); } catch (e) { /* */ } }
+  if (saved) F = { ...F, ...saved, files: saved.files || {}, filesMeta: saved.filesMeta || {}, loras: saved.loras || [] };
+  onLive(b.state);
+  startEvents();
+  $$(".import-box").forEach((el) => makeImportBox(el));
+  await loadLoras();
+  await loadInstalled();
+  writeForm();
+  loadHistory();
+  const tab = (location.hash || "#create").slice(1);
+  if (b.setup_needed || tab === "setup") { switchTab("create"); openWizard(); }
+  else switchTab(["create", "models", "settings"].includes(tab) ? tab : "create");
+}
+boot();

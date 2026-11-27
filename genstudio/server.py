@@ -1,0 +1,1187 @@
+"""Локальный HTTP API GenStudio (aiohttp, 127.0.0.1:8199) + статический UI."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+from typing import Any, Callable
+
+import aiohttp
+from aiohttp import web
+
+from . import __version__, hardware, paths
+from .config import Config
+from .downloader import Downloader
+from .engine import Engine
+from .history import History
+from .importer import Importer
+from .jobs import Generator
+from .modelpaths import TYPE_TITLES
+from .models import GB, ModelManager, file_size_bytes
+from .updater import Updater
+
+log = logging.getLogger("genstudio.server")
+API_PORT = 8199
+UPD_TASK = web.AppKey("upd_task", asyncio.Task)
+ALLOWED_UPLOAD_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".exr",
+                      ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
+
+
+def _wf():
+    from . import workflows
+    return workflows
+
+
+def _est():
+    from . import estimator
+    return estimator
+
+
+def preset_dims(label: str, aspect_w: int, aspect_h: int, mult: int = 32) -> tuple[int, int]:
+    """480p/720p с сохранением ориентации и пропорций текущего кадра."""
+    short = {"480p": 480, "720p": 704 if mult >= 32 else 720, "1080p": 1088}[label]
+    aw, ah = max(1, aspect_w), max(1, aspect_h)
+    ratio = max(aw, ah) / min(aw, ah)
+    long_ = int(round(short * ratio / mult) * mult)
+    return (long_, short) if aw >= ah else (short, long_)
+
+
+class App:
+    def __init__(self, cfg: Config | None = None, external_comfy: str | None = None):
+        self.cfg = cfg or Config()
+        self.first_run = not self.cfg.exists or not self.cfg.get("setup_done")
+        self.force_setup = False
+        self.mm = ModelManager(self.cfg)
+        self.history = History()
+        self.engine = Engine(self.cfg, external_comfy)
+        self._hw: dict | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self._changed = asyncio.Event() if False else None
+        self.version_counter = 0
+        self.dl = Downloader(self.cfg, self.mm, self.notify)
+        self.dl.on_installed = lambda fid: self.notify()
+        self.imp = Importer(self.cfg, self.mm, self.notify, self.paths_changed)
+        self.upd = Updater(self.cfg, self.mm, self.notify)
+        self.gen = Generator(self.cfg, self.mm, self.engine, self.history, self.hw, self.notify)
+        self.focus_cb: Callable[[], None] | None = None
+        self.quit_cb: Callable[[], None] | None = None
+        self.pick_folder_cb = None
+        self.http: aiohttp.ClientSession | None = None
+
+    # ---------- общее ----------
+    def hw(self, refresh: bool = False) -> dict:
+        if self._hw is None or refresh:
+            self._hw = hardware.detect(refresh=True)
+            self._remember_machine()
+        else:
+            self._hw["disks"] = hardware.disks()
+        return self._hw
+
+    def _remember_machine(self):
+        hw = self._hw or {}
+        key = hw.get("machine_id", "default")
+        snap = {k: hw.get(k) for k in ("gpu", "ram_gb", "cpu", "engine_flavor", "expected_flavor")}
+        def fn(d):
+            m = d.setdefault("machines", {}).setdefault(key, {})
+            m["hardware"] = snap
+            m["last_seen"] = time.time()
+        if self.cfg.exists:
+            self.cfg.mutate(fn)
+
+    def notify(self) -> None:
+        loop = self.loop
+        if loop is None:
+            return
+        def bump():
+            self.version_counter += 1
+            if self._changed is not None:
+                self._changed.set()
+        try:
+            if threading.current_thread() is threading.main_thread() or _in_loop(loop):
+                bump()
+            else:
+                loop.call_soon_threadsafe(bump)
+        except RuntimeError:
+            pass
+
+    def paths_changed(self) -> None:
+        self.engine.restart_needed = True
+        if self.loop:
+            self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._restart_if_idle()))
+
+    async def _restart_if_idle(self):
+        await asyncio.sleep(0.5)
+        if self.gen.busy() or not self.engine.restart_needed or self.engine.external_url:
+            return
+        if self.engine.status in ("ready", "starting", "error"):
+            self.gen.engine_ready = False
+            await asyncio.get_running_loop().run_in_executor(None, self.engine.restart)
+            asyncio.ensure_future(self.gen.watch_engine())
+        self.notify()
+
+    def setup_needed(self) -> bool:
+        return self.force_setup or not self.cfg.get("setup_done")
+
+    # ---------- жизненный цикл ----------
+    async def on_startup(self, app: web.Application) -> None:
+        self.loop = asyncio.get_running_loop()
+        self._changed = asyncio.Event()
+        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), trust_env=True)
+        await asyncio.get_running_loop().run_in_executor(None, self.hw)
+        if self.cfg.get("models_dir"):
+            self.mm.ensure_dirs()
+            self.mm.reconcile()
+            self.mm.write_library()
+        self.mm.write_extra_paths()
+        # движок запускаем сразу (в фоне), даже во время мастера — к концу настройки он уже готов
+        if not self.engine.external_url:
+            await asyncio.get_running_loop().run_in_executor(None, self.engine.start)
+        asyncio.ensure_future(self.gen.watch_engine())
+        await self.dl.start()
+        app[UPD_TASK] = asyncio.ensure_future(self.upd.loop(lambda: self.http))
+
+    async def on_cleanup(self, app: web.Application) -> None:
+        t = app.get(UPD_TASK)
+        if t:
+            t.cancel()
+        await self.dl.stop()
+        if self.gen.client:
+            await self.gen.client.close()
+        if self.http:
+            await self.http.close()
+
+    def quit(self) -> None:
+        """Выход из приложения (окно или headless)."""
+        if self.quit_cb:
+            try:
+                self.quit_cb()
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        self.engine.stop()
+        os._exit(0)
+
+    def shutdown_engine(self) -> None:
+        self.engine.stop()
+
+    # ---------- снимок состояния ----------
+    def engine_info(self) -> dict:
+        e = self.engine.info()
+        e["ready"] = self.gen.engine_ready
+        return e
+
+    def state(self) -> dict:
+        return {"v": self.version_counter, "downloads": self.dl.status(), "job": self.gen.job.as_dict() if self.gen.job else None,
+                "engine": self.engine_info(), "imports": self.imp.status(), "updates": self.upd.state(),
+                "engine_task": {"running": self.upd.engine_update.get("running"), "rc": self.upd.engine_update.get("rc"),
+                                "kind": self.upd.engine_update.get("kind")}}
+
+    # ---------- каталог ----------
+    def forecast(self, model: dict, hw: dict, variant_id: str | None = None) -> dict:
+        res = {}
+        try:
+            modes = _wf().list_modes(model["id"])
+        except Exception:  # noqa: BLE001
+            return res
+        if not modes:
+            return res
+        vmode = next((m for m in modes if m.get("is_video")), None)
+        imode = next((m for m in modes if not m.get("is_video")), None)
+        hws = hardware.summary_for_estimator(hw)
+        calib = self.gen.calibration()
+        est = _est()
+        try:
+            if vmode:
+                d = vmode.get("defaults") or {}
+                w, h = preset_dims("480p", d.get("width", 16), d.get("height", 9))
+                steps = int(d.get("steps", 20))
+                p480 = (vmode.get("presets") or {}).get("480p")
+                if p480:
+                    w, h = int(p480[0]), int(p480[1])
+                for sec in (1, 5):
+                    r = est.estimate(model["id"], vmode["id"], w, h, _wf().frames_for(model["id"], sec), steps, hws, calib,
+                                     variant_id=variant_id)
+                    res[f"480p_{sec}s"] = r
+            if imode:
+                d = imode.get("defaults") or {}
+                r = est.estimate(model["id"], imode["id"], int(d.get("width", 1024)), int(d.get("height", 1024)), 1,
+                                 int(d.get("steps", 20)), hws, calib, variant_id=variant_id)
+                res["photo"] = r
+        except Exception as e:  # noqa: BLE001
+            res["error"] = str(e)
+        return res
+
+    def catalog_view(self) -> dict:
+        hw = self.hw()
+        cat = self.mm.catalog()
+        files = self.mm.files()
+        dls = {i["file_id"]: i for i in self.dl.status()["items"]}
+        upd = (self.cfg.get("updates") or {}).get("files") or {}
+        sel = self.cfg.get("selected_variants") or {}
+        installed = self.cfg.get("installed") or {}
+        out = []
+        for m in cat.get("models", []):
+            variants = []
+            for v in m.get("variants") or []:
+                shared = self.mm.files_used_elsewhere(m["id"], v.get("id"))
+                fl = []
+                for fid in v.get("files") or []:
+                    f = files.get(fid, {})
+                    inst = self.mm.is_installed(fid)
+                    fl.append({"id": fid, "filename": Path(f.get("filename", fid)).name, "dir": f.get("dir"),
+                               "size_gb": round((file_size_bytes(f) or 0) / GB, 2), "installed": inst,
+                               "source": (installed.get(fid) or {}).get("source"),
+                               "path": (installed.get(fid) or {}).get("path"),
+                               "download": dls.get(fid), "update": upd.get(fid),
+                               "manual": not f.get("url"), "repo_url": f.get("repo_url") or v.get("repo_url") or m.get("repo_url"),
+                               "url": f.get("url")})
+                total = sum(x["size_gb"] for x in fl)
+                need = sum(x["size_gb"] for x in fl if not x["installed"])
+                variants.append({"id": v.get("id"), "title": v.get("title", v.get("id")), "files": fl,
+                                 "size_gb": round(total, 2), "need_gb": round(need, 2),
+                                 "installed": bool(fl) and all(x["installed"] for x in fl),
+                                 "partial": any(x["installed"] and x["id"] not in shared for x in fl) and not all(x["installed"] for x in fl),
+                                 "downloading": any(x["download"] and x["download"]["status"] in ("queued", "downloading") for x in fl),
+                                 "paused": any(x["download"] and x["download"]["status"] == "paused" for x in fl),
+                                 "error": next((x["download"]["error"] for x in fl if x["download"] and x["download"]["status"] == "error"), ""),
+                                 "update": any(x["update"] for x in fl),
+                                 "manual": any(x["manual"] and not x["installed"] for x in fl),
+                                 "verdict": self.mm.verdict(m, v, hw),
+                                 "min_vram_gb": v.get("min_vram_gb"), "rec_vram_gb": v.get("rec_vram_gb"),
+                                 "note": v.get("note") or v.get("description") or ""})
+            extras = []
+            for ex in m.get("extras") or []:
+                fl = []
+                for fid in ex.get("files") or []:
+                    f = files.get(fid, {})
+                    fl.append({"id": fid, "filename": Path(f.get("filename", fid)).name, "size_gb": round((file_size_bytes(f) or 0) / GB, 2),
+                               "installed": self.mm.is_installed(fid), "download": dls.get(fid), "update": upd.get(fid),
+                               "manual": not f.get("url"), "repo_url": f.get("repo_url")})
+                extras.append({"id": ex.get("id"), "title": ex.get("title", ex.get("id")), "files": fl,
+                               "enables_modes": ex.get("enables_modes") or [], "default_selected": bool(ex.get("default_selected")),
+                               "size_gb": round(sum(x["size_gb"] for x in fl), 2),
+                               "need_gb": round(sum(x["size_gb"] for x in fl if not x["installed"]), 2),
+                               "installed": bool(fl) and all(x["installed"] for x in fl),
+                               "downloading": any(x["download"] and x["download"]["status"] in ("queued", "downloading") for x in fl),
+                               "paused": any(x["download"] and x["download"]["status"] == "paused" for x in fl)})
+            best = self.mm.best_variant(m, hw)
+            out.append({"id": m["id"], "name": m.get("name", m["id"]), "kind": m.get("kind"),
+                        "params_b": m.get("params_b"), "pros": m.get("pros") or [], "cons": m.get("cons") or [],
+                        "license": m.get("license", ""), "modes": m.get("modes") or [],
+                        "default_selected": bool(m.get("default_selected")), "censorship": m.get("censorship") or {},
+                        "description": m.get("description", ""), "repo_url": m.get("repo_url"),
+                        "variants": variants, "best_variant": best, "selected_variant": sel.get(m["id"]) or best,
+                        "installed_variant": self.mm.installed_variant(m["id"]),
+                        "forecast": self.forecast(m, hw, sel.get(m["id"]) or best) if variants else {}, "requires": m.get("requires") or [],
+                        "extras": extras, "supported": bool(variants) and m.get("supported", True) is not False,
+                        "unsupported_reason": m.get("unsupported_reason") or "", "links": m.get("links") or []})
+        return {"models": out, "updated": cat.get("updated"), "version": cat.get("version")}
+
+    def installed_view(self) -> list[dict]:
+        hw = self.hw()
+        res = self.mm.installed_models()
+        for m in res:
+            model = self.mm.model(m["id"]) or {}
+            v = self.mm.variant(m["id"], m["variant"]) or {}
+            m["verdict"] = self.mm.verdict(model, v, hw)
+            inst_map = self.mm.installed_files_map()
+            extras = {e.get("id"): e for e in model.get("extras") or []}
+            for mode in m["modes"]:
+                req = list(mode.get("requires_files") or [])
+                try:
+                    opt_defaults = {o["id"]: o.get("default") for o in mode.get("options") or []}
+                    req += _wf().required_files(m["id"], mode["id"], {"variant": m["variant"], **opt_defaults}, inst_map)
+                except Exception:  # noqa: BLE001
+                    pass
+                if mode.get("needs_extra") in extras:
+                    req += extras[mode["needs_extra"]].get("files") or []
+                missing = sorted({f for f in req if not self.mm.is_installed(f)})
+                mode["missing_titles"] = [Path((self.mm.files().get(f) or {}).get("filename", f)).name for f in missing]
+                if mode.get("needs_extra") in extras:
+                    mode["extra_title"] = extras[mode["needs_extra"]].get("title")
+                for o in mode.get("options") or []:
+                    ne = o.get("needs_extra")
+                    if ne in extras:
+                        o["extra_installed"] = all(self.mm.is_installed(f) for f in extras[ne].get("files") or [])
+                        o["extra_files"] = extras[ne].get("files") or []
+                req_models = mode.get("requires_models") or []
+                missing_models = [x for x in req_models if not self.mm.installed_variant(x)]
+                mode["missing_files"] = missing
+                mode["missing_models"] = [{"id": x, "name": (self.mm.model(x) or {}).get("name", x)} for x in missing_models]
+                mode["recommended"] = self.recommend(m["id"], mode, hw)
+        return res
+
+    def missing_for(self, model_id: str, mode_id: str, params: dict) -> list[str]:
+        """Имена файлов, которых не хватает для режима с такими параметрами."""
+        try:
+            p = dict(params)
+            if p.get("model_file"):
+                p.setdefault("model_file", p["model_file"])
+            p.setdefault("variant", self.mm.installed_variant(model_id))
+            inst = self.mm.installed_files_map()
+            rf = getattr(_wf(), "required_files", None)
+            req = rf(model_id, mode_id, p, inst) if rf else []
+        except Exception:  # noqa: BLE001
+            req = []
+        try:
+            mode = next((m for m in _wf().list_modes(model_id) if m.get("id") == mode_id), {}) or {}
+        except Exception:  # noqa: BLE001
+            mode = {}
+        req = list(req) + list(mode.get("requires_files") or [])
+        extras = {e.get("id"): e for e in (self.mm.model(model_id) or {}).get("extras") or []}
+        if mode.get("needs_extra") in extras:
+            req += extras[mode["needs_extra"]].get("files") or []
+        files = self.mm.files()
+        return sorted({Path((files.get(f) or {}).get("filename", f)).name for f in req if not self.mm.is_installed(f)})
+
+    def recommend(self, model_id: str, mode: dict, hw: dict) -> dict:
+        d = mode.get("defaults") or {}
+        w0, h0 = int(d.get("width") or 832), int(d.get("height") or 480)
+        steps = int(d.get("steps") or 20)
+        presets = mode.get("presets") or {}
+        hws = hardware.summary_for_estimator(hw)
+        calib = self.gen.calibration()
+        frames = _wf().frames_for(model_id, 2) if mode.get("is_video") else 1
+        choice = "480p"
+        try:
+            w, h = presets.get("720p") or preset_dims("720p", w0, h0)
+            r = _est().estimate(model_id, mode["id"], int(w), int(h), frames, steps, hws, calib,
+                                variant_id=self.mm.installed_variant(model_id))
+            if r.get("fits") == "ok" and (r.get("seconds") or 1e9) < 15 * 60:
+                choice = "720p"
+        except Exception:  # noqa: BLE001
+            pass
+        if not mode.get("is_video"):
+            return {"preset": "custom", "width": w0, "height": h0, "steps": steps}
+        w, h = presets.get(choice) or preset_dims(choice, w0, h0)
+        return {"preset": choice, "width": int(w), "height": int(h), "steps": steps}
+
+    # ---------- прогноз ----------
+    def estimate_view(self, b: dict) -> dict:
+        hw = self.hw()
+        hws = hardware.summary_for_estimator(hw)
+        calib = self.gen.calibration()
+        mid, mode_id = b["model_id"], b["mode_id"]
+        vid_ = self.mm.installed_variant(mid)
+        cfg_ = b.get("cfg")
+        w, h = int(b.get("width") or 832), int(b.get("height") or 480)
+        steps = int(b.get("steps") or 20)
+        photo = bool(b.get("photo"))
+        est = _est()
+        wf = _wf()
+        frames = 1 if photo else wf.frames_for(mid, float(b.get("seconds") or 1))
+        def one(ww, hh, fr):
+            try:
+                r = est.estimate(mid, mode_id, ww, hh, fr, steps, hws, calib, variant_id=vid_, cfg=cfg_)
+                return {"seconds": r.get("seconds"), "source": r.get("source"), "fits": r.get("fits"),
+                        "reason": r.get("reason") or ""}
+            except Exception as e:  # noqa: BLE001
+                return {"seconds": None, "source": "estimate", "fits": None, "error": str(e)}
+        cur = one(w, h, frames)
+        cur["frames"] = frames
+        tw, th = preset_dims("480p", w, h)
+        try:
+            md = next((m for m in wf.list_modes(mid) if m.get("id") == mode_id), {})
+            p480 = (md.get("presets") or {}).get("480p")
+            if p480:
+                lo, sh = max(p480), min(p480)
+                tw, th = (lo, sh) if w > h else (sh, lo) if h > w else (sh, sh)
+        except Exception:  # noqa: BLE001
+            pass
+        table = [{"label": "Фото", **one(tw, th, 1)}]
+        if not b.get("image_only"):
+            for s in (1, 2, 3, 5):
+                table.append({"label": f"{s} с", **one(tw, th, wf.frames_for(mid, s))})
+        blocked, warn = None, None
+        cap = hw.get("capability") or {}
+        model = self.mm.model(mid) or {}
+        vid = self.mm.installed_variant(mid)
+        verdict = self.mm.verdict(model, self.mm.variant(mid, vid) or {}, hw) if model else None
+        if cap.get("level") == "no":
+            blocked = cap.get("reason")
+        elif verdict and verdict["level"] == "no":
+            blocked = "Эта модель не запустится на этом компьютере: " + verdict["reason"]
+        elif cur.get("fits") == "no":
+            blocked = ("Так не получится: " + cur["reason"] + ". " if cur.get("reason") else
+                       "Не хватит видеопамяти и ОЗУ для таких параметров. ") + \
+                      "Уменьшите разрешение или длительность, либо выберите облегчённый вариант модели."
+        elif cap.get("level") == "slow" or (verdict and verdict["level"] == "slow"):
+            warn = "Генерация на процессоре: очень медленно. " + _fmt_eta(cur.get("seconds"))
+        elif cur.get("fits") == "offload" or (verdict and verdict["level"] == "offload"):
+            warn = "Не помещается в видеопамять целиком — будет выгрузка в ОЗУ, заметно медленнее." + \
+                   (" " + cur["reason"][:1].upper() + cur["reason"][1:] + "." if cur.get("reason") else "")
+        if hw.get("flavor_mismatch") and not blocked:
+            warn = (warn + " " if warn else "") + "Движок установлен для другой видеокарты — переустановите его в «Настройках»."
+        return {"current": cur, "table": table, "table_dims": [tw, th], "blocked": blocked, "warn": warn}
+
+
+def _fmt_eta(s):
+    if not s:
+        return ""
+    m = s / 60
+    return f"Прогноз ≈ {m:.0f} мин." if m >= 1 else f"Прогноз ≈ {s:.0f} с."
+
+
+def _in_loop(loop) -> bool:
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
+
+
+# =====================================================================
+def build_app(state: App) -> web.Application:
+    app = web.Application(client_max_size=4 * 1024 ** 3)
+    r = web.RouteTableDef()
+    S = state
+
+    def ok(data: Any = None, **kw):
+        payload = {"ok": True}
+        if data is not None:
+            payload["data"] = data
+        payload.update(kw)
+        return web.json_response(payload, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
+
+    def err(msg: str, status: int = 400):
+        return web.json_response({"ok": False, "error": msg}, status=status,
+                                 dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    @web.middleware
+    async def errors_mw(request, handler):
+        try:
+            return await handler(request)
+        except web.HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.exception("API %s", request.path)
+            return err(str(e) or e.__class__.__name__, 500)
+
+    @web.middleware
+    async def nocache_mw(request, handler):
+        resp = await handler(request)
+        if request.path.startswith("/api/") or request.path.endswith((".html", ".js", ".css")) or request.path == "/":
+            resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
+
+    app.middlewares.extend([errors_mw, nocache_mw])
+
+    async def body(request) -> dict:
+        try:
+            return await request.json()
+        except Exception:  # noqa: BLE001
+            return {}
+
+    # ---------- статика ----------
+    @r.get("/")
+    async def index(request):
+        return web.FileResponse(paths.UI_DIR / "index.html")
+
+    # ---------- базовые ----------
+    @r.get("/api/ping")
+    async def ping(request):
+        return ok({"app": "GenStudio", "version": __version__, "pid": os.getpid()})
+
+    @r.post("/api/focus")
+    async def focus(request):
+        if S.focus_cb:
+            S.focus_cb()
+        return ok()
+
+    @r.get("/api/boot")
+    async def boot(request):
+        hw = await asyncio.get_running_loop().run_in_executor(None, S.hw)
+        return ok({"setup_needed": S.setup_needed(), "version": __version__, "hardware": hw,
+                   "config": settings_view(), "ui": S.cfg.get("ui") or {}, "native": S.pick_folder_cb is not None,
+                   "state": S.state(), "type_titles": TYPE_TITLES})
+
+    @r.get("/api/state")
+    async def get_state(request):
+        return ok(S.state())
+
+    @r.get("/api/events")
+    async def events(request):
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store",
+                                           "X-Accel-Buffering": "no"})
+        await resp.prepare(request)
+        last = -1
+        try:
+            while True:
+                if S.version_counter != last or True:
+                    last = S.version_counter
+                    data = json.dumps(S.state(), ensure_ascii=False, default=str)
+                    await resp.write(f"data: {data}\n\n".encode("utf-8"))
+                S._changed.clear()
+                try:
+                    await asyncio.wait_for(S._changed.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    pass
+                await asyncio.sleep(0.25)  # не чаще 4 раз в секунду
+        except (ConnectionResetError, asyncio.CancelledError, RuntimeError):
+            pass
+        return resp
+
+    # ---------- железо, диски, папки ----------
+    @r.get("/api/hardware")
+    async def get_hw(request):
+        refresh = request.query.get("refresh") == "1"
+        return ok(await asyncio.get_running_loop().run_in_executor(None, lambda: S.hw(refresh)))
+
+    @r.get("/api/disks")
+    async def get_disks(request):
+        return ok(hardware.disks())
+
+    @r.get("/api/fs/free")
+    async def fs_free(request):
+        return ok({"free_gb": hardware.free_space_gb(request.query.get("path", ""))})
+
+    @r.get("/api/fs/dirs")
+    async def fs_dirs(request):
+        p = request.query.get("path") or ""
+        if not p:
+            return ok({"path": "", "parent": None, "dirs": [{"name": d["mount"], "path": d["mount"],
+                                                              "free_gb": d["free_gb"], "label": d["label"]}
+                                                             for d in hardware.disks()]})
+        pp = Path(p)
+        if not pp.is_dir():
+            return err("Папка не найдена")
+        dirs, files = [], []
+        want_files = request.query.get("files") == "1"
+        from .modelpaths import MODEL_EXTS
+        try:
+            for e in sorted(pp.iterdir(), key=lambda x: x.name.lower()):
+                try:
+                    if e.is_dir() and not e.name.startswith(("$", ".")):
+                        dirs.append({"name": e.name, "path": str(e)})
+                    elif want_files and e.is_file() and e.name.lower().endswith(MODEL_EXTS):
+                        files.append({"name": e.name, "path": str(e), "size_gb": round(e.stat().st_size / GB, 2)})
+                except OSError:
+                    pass
+        except OSError as e:
+            return err(f"Нет доступа: {e}")
+        parent = str(pp.parent) if pp.parent != pp else ""
+        return ok({"path": str(pp), "parent": parent, "dirs": dirs[:2000], "files": files[:2000],
+                   "free_gb": hardware.free_space_gb(pp)})
+
+    @r.post("/api/fs/mkdir")
+    async def fs_mkdir(request):
+        b = await body(request)
+        p = Path(b["path"])
+        p.mkdir(parents=True, exist_ok=True)
+        return ok({"path": str(p)})
+
+    @r.post("/api/pick_folder")
+    async def pick_folder(request):
+        b = await body(request)
+        if not S.pick_folder_cb:
+            return ok({"native": False, "path": None})
+        res = await asyncio.get_running_loop().run_in_executor(None, S.pick_folder_cb, b.get("start") or "")
+        return ok({"native": True, "path": res})
+
+    @r.post("/api/open")
+    async def open_path(request):
+        b = await body(request)
+        p = Path(b.get("path") or "")
+        if not p.exists():
+            return err("Путь не найден")
+        open_in_explorer(p, select=bool(b.get("select")))
+        return ok()
+
+    @r.post("/api/open_url")
+    async def open_url(request):
+        b = await body(request)
+        url = str(b.get("url") or "")
+        if not url.startswith(("https://", "http://")):
+            return err("Неверная ссылка")
+        webbrowser.open(url)
+        return ok()
+
+    # ---------- настройки ----------
+    def settings_view() -> dict:
+        c = S.cfg.snapshot()
+        md = c.get("models_dir") or ""
+        return {"models_dir": md, "output_dir": str(S.cfg.output_dir), "catalog_url": c.get("catalog_url", ""),
+                "hf_token_set": bool(c.get("hf_token")), "extra_model_dirs": c.get("extra_model_dirs", []),
+                "attached_dirs": c.get("attached_dirs", {}), "engine_args": c.get("engine_args", []),
+                "models_free_gb": hardware.free_space_gb(md) if md else None,
+                "output_free_gb": hardware.free_space_gb(S.cfg.output_dir),
+                "setup_done": c.get("setup_done"), "custom_models": c.get("custom_models", []),
+                "manual_files": c.get("manual_files", []), "appdata": str(paths.appdata_dir()),
+                "calibrated": bool(S.gen.calibration())}
+
+    @r.get("/api/settings")
+    async def get_settings(request):
+        return ok(settings_view())
+
+    @r.post("/api/settings")
+    async def set_settings(request):
+        b = await body(request)
+        restart = False
+        upd: dict[str, Any] = {}
+        if "models_dir" in b and b["models_dir"] and b["models_dir"] != S.cfg.get("models_dir"):
+            p = Path(b["models_dir"])
+            p.mkdir(parents=True, exist_ok=True)
+            upd["models_dir"] = str(p.resolve())
+            restart = True
+        if "output_dir" in b and b["output_dir"]:
+            p = Path(b["output_dir"])
+            p.mkdir(parents=True, exist_ok=True)
+            if str(p.resolve()) != str(S.cfg.output_dir):
+                upd["output_dir"] = str(p.resolve())
+                restart = True
+        if "catalog_url" in b:
+            upd["catalog_url"] = str(b["catalog_url"] or "").strip()
+        if "hf_token" in b:
+            upd["hf_token"] = str(b["hf_token"] or "").strip()
+        if "engine_args" in b and isinstance(b["engine_args"], list):
+            upd["engine_args"] = [str(x) for x in b["engine_args"] if str(x).strip()]
+            restart = True
+        if upd:
+            S.cfg.update(upd)
+        if restart:
+            S.mm.ensure_dirs()
+            S.mm.reconcile()
+            S.mm.write_extra_paths()
+            S.mm.write_library()
+            S.paths_changed()
+        S.notify()
+        return ok(settings_view())
+
+    @r.post("/api/ui_state")
+    async def ui_state(request):
+        b = await body(request)
+        S.cfg.set("ui", b)
+        return ok()
+
+    # ---------- мастер ----------
+    @r.get("/api/setup/info")
+    async def setup_info(request):
+        loop = asyncio.get_running_loop()
+        hw = await loop.run_in_executor(None, lambda: S.hw(True))
+        disks = hw.get("disks") or []
+        best = max(disks, key=lambda d: d["free_gb"], default=None)
+        suggested = S.cfg.get("models_dir") or (str(Path(best["mount"]) / "GenStudio_Models") if best else "")
+        libs = await loop.run_in_executor(None, ModelManager.find_existing_libraries, disks)
+        cat = await loop.run_in_executor(None, S.catalog_view)
+        return ok({"hardware": hw, "suggested_models_dir": suggested, "existing": libs,
+                   "output_dir": str(S.cfg.output_dir), "catalog": cat})
+
+    @r.post("/api/setup/adopt")
+    async def setup_adopt(request):
+        b = await body(request)
+        p = Path(b.get("path") or "")
+        if not p.is_dir():
+            return err("Папка не найдена")
+        res = S.mm.adopt_library(p)
+        S.paths_changed()
+        S.notify()
+        return ok(res)
+
+    @r.post("/api/setup/finish")
+    async def setup_finish(request):
+        b = await body(request)
+        md = b.get("models_dir") or S.cfg.get("models_dir")
+        if not md:
+            return err("Не выбрана папка моделей")
+        Path(md).mkdir(parents=True, exist_ok=True)
+        out = b.get("output_dir") or str(S.cfg.output_dir)
+        Path(out).mkdir(parents=True, exist_ok=True)
+        sel = dict(S.cfg.get("selected_variants") or {})
+        fids: list[str] = []
+        for d in b.get("downloads") or []:
+            if d.get("variant_id"):
+                sel[d["model_id"]] = d["variant_id"]
+                fids += S.mm.variant_files(d["model_id"], d["variant_id"])
+            model = S.mm.model(d["model_id"]) or {}
+            for ex in model.get("extras") or []:
+                if ex.get("id") in (d.get("extras") or []):
+                    fids += ex.get("files") or []
+        S.cfg.update({"models_dir": str(Path(md).resolve()), "output_dir": str(Path(out).resolve()),
+                      "selected_variants": sel, "setup_done": True})
+        S.force_setup = False
+        S.mm.ensure_dirs()
+        S.mm.reconcile()
+        S.mm.write_extra_paths()
+        S.mm.write_library()
+        S._remember_machine()
+        res = S.dl.add(list(dict.fromkeys(fids)))
+        if S.engine.status in ("stopped", "missing", "error") and not S.engine.external_url:
+            await asyncio.get_running_loop().run_in_executor(None, S.engine.start)
+            asyncio.ensure_future(S.gen.watch_engine())
+        else:
+            S.paths_changed()
+        S.notify()
+        return ok(res)
+
+    # ---------- каталог и модели ----------
+    @r.get("/api/catalog")
+    async def catalog(request):
+        if request.query.get("reload") == "1":
+            S.mm.catalog(reload=True)
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.catalog_view))
+
+    @r.post("/api/models/select_variant")
+    async def select_variant(request):
+        b = await body(request)
+        S.cfg.mutate(lambda d: d.setdefault("selected_variants", {}).__setitem__(b["model_id"], b["variant_id"]))
+        return ok()
+
+    @r.post("/api/models/download")
+    async def model_download(request):
+        b = await body(request)
+        if not S.cfg.get("models_dir"):
+            return err("Сначала выберите папку моделей")
+        fids = []
+        if b.get("variant_id"):
+            S.cfg.mutate(lambda d: d.setdefault("selected_variants", {}).__setitem__(b["model_id"], b["variant_id"]))
+            fids += S.mm.variant_files(b["model_id"], b["variant_id"])
+        model = S.mm.model(b["model_id"]) or {}
+        for ex in model.get("extras") or []:
+            if ex.get("id") in (b.get("extras") or []):
+                fids += ex.get("files") or []
+        res = S.dl.add(list(dict.fromkeys(fids)))
+        return ok(res)
+
+    @r.post("/api/models/delete")
+    async def model_delete(request):
+        b = await body(request)
+        mid, vid = b["model_id"], b.get("variant_id")
+        md = S.cfg.models_dir
+        removed, detached, kept = [], [], []
+        if b.get("extra_id"):
+            ex = next((e for e in (S.mm.model(mid) or {}).get("extras") or [] if e.get("id") == b["extra_id"]), {})
+            targets = list(ex.get("files") or [])
+            keep = set()
+        else:
+            targets = S.mm.variant_files(mid, vid)
+            keep = S.mm.files_used_elsewhere(mid, vid)
+        for fid in targets:
+            if fid in S.dl.items:
+                S.dl.cancel(fid)
+            if fid in keep:
+                kept.append(fid)
+                continue
+            rec = (S.cfg.get("installed") or {}).get(fid)
+            if not rec:
+                continue
+            p = Path(rec["path"])
+            inside = md and os.path.normcase(str(p.resolve())).startswith(os.path.normcase(str(md.resolve())) + os.sep)
+            if inside and rec.get("source") in ("download", "found", "import", "library"):
+                try:
+                    p.unlink()
+                except OSError as e:
+                    return err(f"Не удалось удалить {p.name}: {e}")
+                removed.append(fid)
+            else:
+                detached.append(fid)  # чужую папку не трогаем — только отключаем
+            S.cfg.mutate(lambda d, fid=fid: d.get("installed", {}).pop(fid, None))
+        S.mm.write_library()
+        S.notify()
+        return ok({"removed": removed, "detached": detached, "kept_shared": kept})
+
+    @r.post("/api/models/attach_file")
+    async def attach_file(request):
+        """Подключить вручную скачанный файл к позиции каталога (для моделей без прямой ссылки)."""
+        b = await body(request)
+        res = S.imp.apply([{"path": b["path"], "kind": "catalog", "file_id": b["file_id"],
+                            "action": b.get("action", "attach")}])
+        return ok(res)
+
+    # ---------- загрузки ----------
+    @r.get("/api/downloads")
+    async def downloads(request):
+        return ok(S.dl.status())
+
+    @r.post("/api/downloads/{op}")
+    async def downloads_op(request):
+        op = request.match_info["op"]
+        b = await body(request)
+        fid = b.get("file_id")
+        if op == "pause":
+            S.dl.pause(fid)
+        elif op == "resume":
+            S.dl.resume(fid)
+        elif op == "cancel":
+            S.dl.cancel(fid)
+        elif op == "clear":
+            S.dl.clear_done()
+        elif op == "add":
+            return ok(S.dl.add(b.get("file_ids") or []))
+        else:
+            return err("Неизвестная операция", 404)
+        return ok(S.dl.status())
+
+    # ---------- импорт ----------
+    @r.post("/api/import/scan")
+    async def import_scan(request):
+        b = await body(request)
+        folders = [f for f in (b.get("paths") or []) if f]
+        res = await asyncio.get_running_loop().run_in_executor(None, S.imp.scan, folders)
+        return ok(res)
+
+    @r.post("/api/import/apply")
+    async def import_apply(request):
+        b = await body(request)
+        res = await asyncio.get_running_loop().run_in_executor(None, S.imp.apply, b.get("items") or [])
+        return ok(res)
+
+    @r.get("/api/import/jobs")
+    async def import_jobs(request):
+        return ok(S.imp.status())
+
+    @r.post("/api/extra_dirs/add")
+    async def extra_add(request):
+        b = await body(request)
+        res = await asyncio.get_running_loop().run_in_executor(None, S.imp.add_extra_folder, b["path"])
+        return ok(res)
+
+    @r.post("/api/extra_dirs/remove")
+    async def extra_remove(request):
+        b = await body(request)
+        S.imp.remove_extra_folder(b["path"])
+        return ok()
+
+    @r.post("/api/attached_dirs/remove")
+    async def attached_remove(request):
+        b = await body(request)
+        t, p = b["dir"], b["path"]
+        def fn(d):
+            lst = d.get("attached_dirs", {}).get(t, [])
+            if p in lst:
+                lst.remove(p)
+        S.cfg.mutate(fn)
+        S.mm.reconcile()
+        S.mm.write_extra_paths()
+        S.paths_changed()
+        return ok()
+
+    # ---------- LoRA и свои модели ----------
+    @r.get("/api/loras")
+    async def loras(request):
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.mm.list_loras))
+
+    @r.get("/api/custom_models")
+    async def custom_models(request):
+        return ok(S.cfg.get("custom_models") or [])
+
+    @r.post("/api/custom_models/add")
+    async def custom_add(request):
+        b = await body(request)
+        if not S.mm.model(b.get("base_model_id", "")):
+            return err("Выберите модель каталога, к которой относятся веса")
+        res = await asyncio.get_running_loop().run_in_executor(None, S.imp.apply, [{
+            "path": b["path"], "kind": "custom", "base_model_id": b["base_model_id"], "name": b.get("name", ""),
+            "dir": b.get("dir") or "diffusion_models", "action": b.get("action", "attach")}])
+        return ok(res)
+
+    @r.post("/api/custom_models/remove")
+    async def custom_remove(request):
+        b = await body(request)
+        S.mm.remove_custom_model(b["id"])
+        S.mm.write_library()
+        return ok()
+
+    # ---------- обновления и движок ----------
+    @r.get("/api/updates")
+    async def updates(request):
+        return ok(S.upd.state())
+
+    @r.post("/api/updates/check")
+    async def updates_check(request):
+        res = await S.upd.check_all(S.http)
+        return ok(res)
+
+    @r.post("/api/updates/apply")
+    async def updates_apply(request):
+        b = await body(request)
+        fids = b.get("file_ids") or list(((S.cfg.get("updates") or {}).get("files") or {}).keys())
+        return ok(S.dl.add(fids, force=True))
+
+    @r.get("/api/engine")
+    async def engine_get(request):
+        return ok({**S.engine_info(), "log_tail": list(S.engine.tail)[-200:]})
+
+    @r.post("/api/engine/restart")
+    async def engine_restart(request):
+        if S.gen.busy():
+            return err("Идёт генерация")
+        S.gen.engine_ready = False
+        await asyncio.get_running_loop().run_in_executor(None, S.engine.restart)
+        asyncio.ensure_future(S.gen.watch_engine())
+        return ok(S.engine_info())
+
+    @r.post("/api/engine/update")
+    async def engine_update(request):
+        if S.gen.busy():
+            return err("Дождитесь окончания генерации")
+        S.gen.engine_ready = False
+        started = S.upd.run_engine_update(S.engine, on_done=lambda: S.loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(S.gen.watch_engine())))
+        if not started:
+            return err(S.upd.engine_update.get("log") or "Обновление уже идёт")
+        return ok()
+
+    @r.post("/api/engine/reinstall")
+    async def engine_reinstall(request):
+        b = await body(request)
+        if S.gen.busy():
+            return err("Дождитесь окончания генерации")
+        res = S.upd.run_engine_reinstall(S.engine, b.get("flavor") or "auto")
+        if not res.get("ok"):
+            return err(res.get("error", "Не удалось запустить установку движка"))
+        # установщик ждёт нашего выхода, затем перезапускает GenStudio
+        S.loop.call_later(1.0, S.quit)
+        return ok({"quitting": True})
+
+    @r.get("/api/engine/task_log")
+    async def engine_task_log(request):
+        return ok({**{k: S.upd.engine_update.get(k) for k in ("running", "rc", "kind")},
+                   "log": S.upd.engine_update.get("log", "")})
+
+    # ---------- генерация ----------
+    @r.get("/api/models/installed")
+    async def models_installed(request):
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.installed_view))
+
+    @r.get("/api/modes")
+    async def modes(request):
+        return ok(_wf().list_modes(request.query["model_id"]))
+
+    @r.post("/api/estimate")
+    async def estimate(request):
+        b = await body(request)
+        return ok(S.estimate_view(b))
+
+    @r.post("/api/upload")
+    async def upload(request):
+        reader = await request.multipart()
+        field = await reader.next()
+        while field is not None and field.name != "file":
+            field = await reader.next()
+        if field is None:
+            return err("Нет файла")
+        name = field.filename or "file"
+        ext = Path(name).suffix.lower()
+        if ext not in ALLOWED_UPLOAD_EXT:
+            return err(f"Неподдерживаемый тип файла: {ext or name}")
+        h = hashlib.sha1()
+        tmp = paths.inputs_dir() / f"_upload_{os.getpid()}_{time.time_ns()}{ext}"
+        size = 0
+        with open(tmp, "wb") as fh:
+            while True:
+                chunk = await field.read_chunk(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+                fh.write(chunk)
+        token = h.hexdigest()[:20] + ext
+        dest = paths.inputs_dir() / token
+        if dest.exists():
+            tmp.unlink()
+        else:
+            os.replace(tmp, dest)
+        kind = "video" if ext in {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"} else "image"
+        return ok({"token": token, "name": name, "kind": kind, "size": size, "url": f"/api/input/{token}"})
+
+    @r.get("/api/input/{token}")
+    async def input_file(request):
+        p = paths.inputs_dir() / Path(request.match_info["token"]).name
+        if not p.exists():
+            raise web.HTTPNotFound()
+        return web.FileResponse(p)
+
+    @r.post("/api/generate")
+    async def generate(request):
+        b = await body(request)
+        if not b.get("model_id") or not b.get("mode_id"):
+            return err("Выберите модель и режим")
+        est = S.estimate_view({**(b.get("params") or {}), "model_id": b["model_id"], "mode_id": b["mode_id"]})
+        if est.get("blocked"):
+            return err(est["blocked"])
+        miss = S.missing_for(b["model_id"], b["mode_id"], b.get("params") or {})
+        if miss:
+            return err("Для этого режима не скачаны файлы: " + ", ".join(miss) + ". Скачайте их на вкладке «Модели».")
+        try:
+            job = S.gen.start(b)
+        except RuntimeError as e:
+            return err(str(e), 409)
+        return ok(job.as_dict())
+
+    @r.post("/api/stop")
+    async def stop(request):
+        await S.gen.stop()
+        return ok()
+
+    @r.get("/api/job")
+    async def job(request):
+        return ok(S.gen.job.as_dict() if S.gen.job else None)
+
+    @r.post("/api/calibrate")
+    async def calibrate(request):
+        b = await body(request)
+        mid = b.get("model_id")
+        if not mid:
+            inst = S.mm.installed_models()
+            vid = [m for m in inst if any(x.get("is_video") for x in m["modes"])]
+            if not vid:
+                return err("Нет установленной видеомодели для замера")
+            mid = vid[0]["id"]
+        modes = _wf().list_modes(mid)
+        mode = next((m for m in modes if m.get("is_video") and not [i for i in _inputs(m) if "image" in i or "video" in i]), None) \
+            or next((m for m in modes if m.get("is_video")), None)
+        if not mode:
+            return err("У модели нет видеорежима")
+        d = mode.get("defaults") or {}
+        w, h = preset_dims("480p", d.get("width", 16), d.get("height", 9))
+        try:
+            job = S.gen.start_calibration(mid, mode["id"], w, h)
+        except RuntimeError as e:
+            return err(str(e), 409)
+        return ok(job.as_dict())
+
+    @r.post("/api/calibration/reset")
+    async def calib_reset(request):
+        S.gen.save_calibration({})
+        return ok()
+
+    # ---------- проверка промптов движком (CI) ----------
+    @r.post("/api/validate")
+    async def validate(request):
+        from .jobs import validate_prompt
+        b = await body(request)
+        res = await validate_prompt(S.gen, b["model_id"], b["mode_id"], b.get("params"), b.get("variant_id"))
+        return web.json_response({**res, "data": res}, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
+
+    @r.get("/api/validate_all")
+    async def validate_all(request):
+        from .jobs import validate_prompt
+        results = []
+        for m in S.mm.catalog().get("models", []):
+            try:
+                modes = _wf().list_modes(m["id"])
+            except Exception as e:  # noqa: BLE001
+                results.append({"model_id": m["id"], "mode_id": None, "ok": False, "error": f"list_modes: {e}"})
+                continue
+            variants = [v.get("id") for v in m.get("variants") or []] or [None]
+            for mode in modes:
+                alts = [None]
+                for i in mode.get("inputs") or []:
+                    if isinstance(i, str) and "|" in i:
+                        alts = i.rstrip("?").split("|")
+                for vid in variants:
+                    for alt in alts:
+                        try:
+                            res = await validate_prompt(S.gen, m["id"], mode["id"], {"_use": alt} if alt else None, vid)
+                        except Exception as e:  # noqa: BLE001
+                            res = {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
+                        results.append({"model_id": m["id"], "mode_id": mode["id"], "variant_id": vid, "input": alt, **res})
+        summary = {"total": len(results), "ok": sum(1 for x in results if x.get("ok")),
+                   "failed": [f"{x['model_id']}/{x['mode_id']}/{x.get('variant_id')}" + (f"/{x['input']}" if x.get("input") else "")
+                              for x in results if not x.get("ok")]}
+        return ok({"summary": summary, "results": results})
+
+    # ---------- история и файлы ----------
+    @r.get("/api/history")
+    async def history(request):
+        lim = int(request.query.get("limit", 200))
+        off = int(request.query.get("offset", 0))
+        return ok(S.history.list(lim, off))
+
+    @r.post("/api/history/delete")
+    async def history_delete(request):
+        b = await body(request)
+        return ok(S.history.delete(b["id"], bool(b.get("files"))))
+
+    def allowed_file(p: Path) -> bool:
+        ap = os.path.normcase(str(p.resolve()))
+        roots = [S.cfg.output_dir, paths.inputs_dir()]
+        for root in roots:
+            rr = os.path.normcase(str(Path(root).resolve()))
+            if ap.startswith(rr.rstrip("\\/") + os.sep):
+                return True
+        return ap in S.history.output_paths()
+
+    @r.get("/api/file")
+    async def file(request):
+        p = Path(request.query.get("path", ""))
+        if not p.is_file() or not allowed_file(p):
+            raise web.HTTPNotFound()
+        return web.FileResponse(p)
+
+    app.add_routes(r)
+    app.router.add_static("/", paths.UI_DIR, show_index=False)
+    app.on_startup.append(state.on_startup)
+    app.on_cleanup.append(state.on_cleanup)
+    return app
+
+
+def _inputs(mode: dict) -> list[str]:
+    res = []
+    for i in mode.get("inputs") or []:
+        res.append(i if isinstance(i, str) else str(i.get("id") or i.get("name") or ""))
+    return res
+
+
+def open_in_explorer(p: Path, select: bool = False) -> None:
+    if os.name == "nt":
+        if select and p.is_file():
+            subprocess.Popen(["explorer", "/select,", str(p)])
+        else:
+            os.startfile(str(p if p.is_dir() else p.parent))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R" if select else "", str(p)])
+    else:
+        subprocess.Popen(["xdg-open", str(p if p.is_dir() else p.parent)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+
+
+class ServerThread(threading.Thread):
+    """aiohttp в отдельном потоке со своим циклом событий."""
+
+    def __init__(self, state: App, host: str = "127.0.0.1", port: int = API_PORT):
+        super().__init__(daemon=True, name="genstudio-api")
+        self.state = state
+        self.host, self.port = host, port
+        self.ready = threading.Event()
+        self.error: Exception | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self._runner: web.AppRunner | None = None
+
+    def run(self):
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        try:
+            self.loop.run_until_complete(self._start())
+        except Exception as e:  # noqa: BLE001
+            self.error = e
+            self.ready.set()
+            return
+        self.ready.set()
+        self.loop.run_forever()
+        self.loop.run_until_complete(self._runner.cleanup())
+        self.loop.close()
+
+    async def _start(self):
+        app = build_app(self.state)
+        self._runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, self.host, self.port)
+        await site.start()
+
+    def stop(self):
+        if self.loop and self.loop.is_running():
+            self.loop.call_soon_threadsafe(self.loop.stop)
+        self.join(timeout=10)
+
+
+def run_forever(state: App, port: int = API_PORT) -> None:
+    """Запуск без окна (для отладки/тестов)."""
+    web.run_app(build_app(state), host="127.0.0.1", port=port, access_log=None)
