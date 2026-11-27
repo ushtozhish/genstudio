@@ -194,7 +194,7 @@ def gpu_info(hw: dict) -> dict:
             "fp4": v == "nvidia" and sm >= 100,
             "int8": (v == "nvidia" and sm >= 75) or (v == "amd" and tarch in ("rdna3", "rdna4")),
             "supported": True, "reason": ""}
-    if v == "nvidia" and 0 < sm < 75:
+    if v == "nvidia" and 0 < sm < 75 and hw.get("engine_flavor") != "nvidia_cu126":
         info["supported"] = False
         info["reason"] = ("Видеокарты GTX 10xx и старше (Pascal) не поддерживаются движком ComfyUI с CUDA 13 — "
                           "нужна сборка движка cu126; иначе расчёт пойдёт на процессоре.")

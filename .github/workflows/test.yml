@@ -20,7 +20,7 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pytest-asyncio aiohttp psutil pillow
+          python -m pip install pytest pytest-asyncio aiohttp psutil pillow pyyaml
       - name: pytest
         run: python -m pytest -q tests --junitxml=pytest-report.xml
       - uses: actions/upload-artifact@v7
