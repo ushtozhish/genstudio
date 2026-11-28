@@ -184,6 +184,15 @@ try {
         }
         $results | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $LogDir 'validate-results.json')
         Check ($results.Count -gt 0) "проверено сочетаний модель/режим: $($results.Count)"
+
+        # все сочетания, включая «Пример / референс»: поза / глубина / контуры / как есть, видео или фото, размер
+        try {
+            $va = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/validate_all" -TimeoutSec 1800
+            $va.data | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $LogDir 'validate-all.json')
+            $failed = @($va.data.summary.failed)
+            Check ($failed.Count -eq 0) "validate_all: $($va.data.summary.ok)/$($va.data.summary.total) без ошибок"
+            foreach ($f in $failed) { Write-Host "       FAIL $f" }
+        } catch { Check $false "validate_all: $($_.Exception.Message)" }
     }
 
     # ------------------------------------------------------------ 6a. офлайн-переводчик RU→EN (реальная загрузка модели)

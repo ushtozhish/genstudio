@@ -1,6 +1,6 @@
 {
  "version": 1,
- "updated": "2026-11-28",
+ "updated": "2026-11-29",
  "files": {
   "umt5_xxl_fp8": {
    "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -497,6 +497,36 @@
    "filename": "qwen3vl_8b_fp8_scaled.safetensors",
    "size_gb": 8.0
   },
+  "krea2_style_ref_lora": {
+   "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_style_reference.safetensors",
+   "dir": "loras",
+   "filename": "krea2_style_reference.safetensors",
+   "size_gb": 0.44
+  },
+  "qwen_image_union_lora": {
+   "url": "https://huggingface.co/Comfy-Org/Qwen-Image-DiffSynth-ControlNets/resolve/main/split_files/loras/qwen_image_union_diffsynth_lora.safetensors",
+   "dir": "loras",
+   "filename": "qwen_image_union_diffsynth_lora.safetensors",
+   "size_gb": 0.9
+  },
+  "ltx23_ic_union_lora": {
+   "url": "https://huggingface.co/Lightricks/LTX-2.3-22b-IC-LoRA-Union-Control/resolve/main/ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
+   "dir": "loras",
+   "filename": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
+   "size_gb": 0.62
+  },
+  "sdpose_wholebody_fp16": {
+   "url": "https://huggingface.co/Comfy-Org/SDPose/resolve/main/checkpoints/sdpose_wholebody_fp16.safetensors",
+   "dir": "checkpoints",
+   "filename": "sdpose_wholebody_fp16.safetensors",
+   "size_gb": 1.79
+  },
+  "da3_mono_large": {
+   "url": "https://huggingface.co/Comfy-Org/Depth-Anything-3/resolve/main/geometry_estimation/depth_anything_3_mono_large.safetensors",
+   "dir": "geometry_estimation",
+   "filename": "depth_anything_3_mono_large.safetensors",
+   "size_gb": 1.24
+  },
   "sdxl_base": {
    "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
    "dir": "checkpoints",
@@ -627,6 +657,32 @@
       "flf"
      ],
      "default_selected": true
+    },
+    {
+     "id": "tool_pose",
+     "title": "Инструмент: поза из фото/видео (SDPose)",
+     "files": [
+      "sdpose_wholebody_fp16"
+     ],
+     "enables_options": [
+      "control_preprocess:pose"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
+    },
+    {
+     "id": "tool_depth",
+     "title": "Инструмент: глубина из фото/видео (Depth Anything 3)",
+     "files": [
+      "da3_mono_large"
+     ],
+     "enables_options": [
+      "control_preprocess:depth"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
     }
    ],
    "pros": [
@@ -965,18 +1021,59 @@
    "pros": [
     "Видео и синхронный звук за один проход",
     "Быстрая: 8 + 3 шага в двух проходах с апскейлом латента",
-    "До 4K@50 кадров/с, вертикальный формат, кадр→видео"
+    "До 4K@50 кадров/с, вертикальный формат, кадр→видео",
+    "Видео по позе/глубине/контурам примера (IC-LoRA Union Control, 624 МБ)"
    ],
    "cons": [
     "Большая: FP8 — около 29 ГБ плюс энкодер Gemma 3 12B; рекомендуется 16+ ГБ видеопамяти",
     "На видеокартах без BF16 (RTX 20, GTX 16) считается в FP32 — очень медленно",
     "Лицензия LTX-2 Community: платная для компаний с выручкой от $10 млн в год"
    ],
+   "extras": [
+    {
+     "id": "ic_union",
+     "title": "IC-LoRA Union Control — видео по позе/глубине/контурам примера",
+     "files": [
+      "ltx23_ic_union_lora"
+     ],
+     "enables_modes": [
+      "control"
+     ],
+     "default_selected": false
+    },
+    {
+     "id": "tool_pose",
+     "title": "Инструмент: поза из фото/видео (SDPose)",
+     "files": [
+      "sdpose_wholebody_fp16"
+     ],
+     "enables_options": [
+      "control_preprocess:pose"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
+    },
+    {
+     "id": "tool_depth",
+     "title": "Инструмент: глубина из фото/видео (Depth Anything 3)",
+     "files": [
+      "da3_mono_large"
+     ],
+     "enables_options": [
+      "control_preprocess:depth"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
+    }
+   ],
    "license": "LTX-2 Community",
    "default_selected": false,
    "modes": [
     "t2v",
-    "i2v"
+    "i2v",
+    "control"
    ],
    "censorship": {
     "filter": "none",
@@ -1523,16 +1620,31 @@
    "pros": [
     "Сильный фотореализм, близка к GPT Image 2 по стилю",
     "Turbo: 8 шагов",
-    "Одна из наименее цензурированных открытых моделей"
+    "Одна из наименее цензурированных открытых моделей",
+    "Стиль по картинке-примеру (Style Reference LoRA, 436 МБ)"
    ],
    "cons": [
     "Лицензия Krea 2 Community: ограничения для компаний от 50 сотрудников",
     "Экосистема LoRA пока меньше, чем у Flux и SDXL"
    ],
+   "extras": [
+    {
+     "id": "style_ref",
+     "title": "Style Reference LoRA — стиль по картинке-примеру",
+     "files": [
+      "krea2_style_ref_lora"
+     ],
+     "enables_modes": [
+      "ref"
+     ],
+     "default_selected": false
+    }
+   ],
    "license": "Krea 2 Community",
    "default_selected": false,
    "modes": [
-    "t2i"
+    "t2i",
+    "ref"
    ],
    "censorship": {
     "filter": "none",
@@ -1658,7 +1770,7 @@
    ],
    "pros": [
     "Максимальное качество в семействе FLUX",
-    "Генерация и редактирование, до 10 референсов"
+    "Генерация и редактирование, до 10 референсов (в приложении — до 6 примеров)"
    ],
    "cons": [
     "32B + энкодер Mistral 24B — очень тяжёлая",
@@ -1667,7 +1779,8 @@
    "license": "FLUX Non-Commercial",
    "default_selected": false,
    "modes": [
-    "t2i"
+    "t2i",
+    "ref"
    ],
    "censorship": {
     "filter": "none",
@@ -1786,7 +1899,7 @@
    ],
    "pros": [
     "Около секунды на картинку на современных картах",
-    "Генерация и редактирование в одной модели",
+    "Генерация и редактирование в одной модели: режим «По примеру» — до 4 картинок",
     "Лицензия Apache 2.0",
     "Работает на 8 ГБ"
    ],
@@ -1796,7 +1909,8 @@
    "license": "Apache 2.0",
    "default_selected": false,
    "modes": [
-    "t2i"
+    "t2i",
+    "ref"
    ],
    "censorship": {
     "filter": "none",
@@ -1869,7 +1983,8 @@
    ],
    "pros": [
     "Лучше 4B по композиции",
-    "4 шага — несколько секунд на картинку"
+    "4 шага — несколько секунд на картинку",
+    "Режим «По примеру»: редактирование и сборка сцены из 4 картинок"
    ],
    "cons": [
     "Некоммерческая лицензия",
@@ -1878,7 +1993,8 @@
    "license": "FLUX Non-Commercial",
    "default_selected": false,
    "modes": [
-    "t2i"
+    "t2i",
+    "ref"
    ],
    "censorship": {
     "filter": "none",
@@ -2179,11 +2295,49 @@
       "lightning"
      ],
      "default_selected": true
+    },
+    {
+     "id": "union_control",
+     "title": "Union Control LoRA — картинка по позе/глубине/контурам примера",
+     "files": [
+      "qwen_image_union_lora"
+     ],
+     "enables_modes": [
+      "control"
+     ],
+     "default_selected": false
+    },
+    {
+     "id": "tool_pose",
+     "title": "Инструмент: поза из фото/видео (SDPose)",
+     "files": [
+      "sdpose_wholebody_fp16"
+     ],
+     "enables_options": [
+      "control_preprocess:pose"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
+    },
+    {
+     "id": "tool_depth",
+     "title": "Инструмент: глубина из фото/видео (Depth Anything 3)",
+     "files": [
+      "da3_mono_large"
+     ],
+     "enables_options": [
+      "control_preprocess:depth"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
     }
    ],
    "pros": [
     "Лучший рендер текста на картинках, в том числе многоязычный",
-    "Лицензия Apache 2.0"
+    "Лицензия Apache 2.0",
+    "Поза / глубина / контуры из фото-примера (Union Control LoRA, 900 МБ)"
    ],
    "cons": [
     "20B — тяжёлая: FP8 — 20,4 ГБ плюс энкодер 9,4 ГБ",
@@ -2192,7 +2346,8 @@
    "license": "Apache 2.0",
    "default_selected": false,
    "modes": [
-    "t2i"
+    "t2i",
+    "control"
    ],
    "censorship": {
     "filter": "none",
@@ -2463,6 +2618,34 @@
    },
    "prompt_lang": "en_only",
    "prompt_lang_note": "SDXL (CLIP) понимает только английский — переведите промпт."
+  }
+ ],
+ "tools": [
+  {
+   "id": "tool_pose",
+   "title": "Инструмент: поза из фото/видео (SDPose)",
+   "files": [
+    "sdpose_wholebody_fp16"
+   ],
+   "enables_options": [
+    "control_preprocess:pose"
+   ],
+   "default_selected": false,
+   "shared": true,
+   "group": "Инструменты"
+  },
+  {
+   "id": "tool_depth",
+   "title": "Инструмент: глубина из фото/видео (Depth Anything 3)",
+   "files": [
+    "da3_mono_large"
+   ],
+   "enables_options": [
+    "control_preprocess:depth"
+   ],
+   "default_selected": false,
+   "shared": true,
+   "group": "Инструменты"
   }
  ]
 }

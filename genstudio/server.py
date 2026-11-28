@@ -322,6 +322,16 @@ class App:
                 if mode.get("needs_extra") in extras:
                     mode["extra_title"] = extras[mode["needs_extra"]].get("title")
                 for o in mode.get("options") or []:
+                    cf = o.get("choice_files")
+                    if cf:   # инструменты для отдельных вариантов (поза → SDPose, глубина → Depth Anything 3)
+                        cm = {}
+                        for ch, fids in cf.items():
+                            need = [f for f in fids if not self.mm.is_installed(f)]
+                            if need:
+                                cm[ch] = {"files": need, "mb": round(sum(self.mm.file_bytes(f) for f in need) / 1e6),
+                                          "titles": [Path((self.mm.files().get(f) or {}).get("filename", f)).name
+                                                     for f in need]}
+                        o["choice_missing"] = cm
                     ne = o.get("needs_extra")
                     if ne in extras:
                         o["extra_installed"] = all(self.mm.is_installed(f) for f in extras[ne].get("files") or [])
@@ -329,6 +339,7 @@ class App:
                 req_models = mode.get("requires_models") or []
                 missing_models = [x for x in req_models if not self.mm.installed_variant(x)]
                 mode["missing_files"] = missing
+                mode["missing_mb"] = round(sum(self.mm.file_bytes(f) for f in missing) / 1e6)
                 mode["missing_models"] = [{"id": x, "name": (self.mm.model(x) or {}).get("name", x)} for x in missing_models]
                 mode["recommended"] = self.recommend(m["id"], mode, hw)
         return res
@@ -392,9 +403,11 @@ class App:
         est = _est()
         wf = _wf()
         frames = 1 if photo else wf.frames_for(mid, float(b.get("seconds") or 1))
+        ref_opts = {"n_refs": int(b.get("n_refs") or 0), "preprocess": b.get("preprocess") or "none",
+                    "control_is_image": bool(b.get("control_is_image"))}
         def one(ww, hh, fr):
             try:
-                r = est.estimate(mid, mode_id, ww, hh, fr, steps, hws, calib, variant_id=vid_, cfg=cfg_)
+                r = est.estimate(mid, mode_id, ww, hh, fr, steps, hws, calib, variant_id=vid_, cfg=cfg_, **ref_opts)
                 return {"seconds": r.get("seconds"), "source": r.get("source"), "fits": r.get("fits"),
                         "reason": r.get("reason") or ""}
             except Exception as e:  # noqa: BLE001
@@ -1194,6 +1207,30 @@ def build_app(state: App) -> web.Application:
         S.gen.save_calibration({})
         return ok()
 
+    @r.post("/api/preprocess")
+    async def preprocess(request):
+        """«Показать карту»: только обработка примера (поза/глубина/контуры), без генерации."""
+        b = await body(request)
+        kind = str(b.get("kind") or "")
+        files = {k: v for k, v in (b.get("files") or {}).items() if k in ("control_video", "control_image") and v}
+        if not files:
+            return err("Сначала загрузите фото или видео-пример")
+        if kind not in ("pose", "depth", "canny"):
+            return err("Карту можно показать для «Поза», «Глубина» или «Контуры»")
+        params = dict(b.get("params") or {})
+        if b.get("model_id"):
+            params["model_id"] = b["model_id"]
+        if b.get("seconds") and b.get("model_id"):
+            try:
+                params["frames"] = _wf().frames_for(b["model_id"], float(b["seconds"]))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            res = await S.gen.run_preprocess(kind, files, params)
+        except Exception as e:  # noqa: BLE001
+            return err(str(e) or e.__class__.__name__, 500)
+        return ok(res)
+
     # ---------- проверка промптов движком (CI) ----------
     @r.post("/api/validate")
     async def validate(request):
@@ -1218,13 +1255,24 @@ def build_app(state: App) -> web.Application:
                 for i in mode.get("inputs") or []:
                     if isinstance(i, str) and "|" in i:
                         alts = i.rstrip("?").split("|")
+                # варианты блока «Пример / референс»: каждая обработка (поза/глубина/контуры/как есть), размер
+                choices = [None]
+                for o in mode.get("options") or []:
+                    if o.get("group") == "ref" and o.get("type") == "choice":
+                        choices += [(o["id"], c[0]) for c in o.get("choices") or [] if c[0] != o.get("default")]
                 for vid in variants:
                     for alt in alts:
-                        try:
-                            res = await validate_prompt(S.gen, m["id"], mode["id"], {"_use": alt} if alt else None, vid)
-                        except Exception as e:  # noqa: BLE001
-                            res = {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
-                        results.append({"model_id": m["id"], "mode_id": mode["id"], "variant_id": vid, "input": alt, **res})
+                        for ch in (choices if vid == variants[0] else [None]):
+                            p = {"_use": alt} if alt else {}
+                            if ch:
+                                p[ch[0]] = ch[1]
+                            try:
+                                res = await validate_prompt(S.gen, m["id"], mode["id"], p or None, vid)
+                            except Exception as e:  # noqa: BLE001
+                                res = {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
+                            results.append({"model_id": m["id"], "mode_id": mode["id"], "variant_id": vid,
+                                            "input": alt + (f"/{ch[0]}={ch[1]}" if ch else "") if alt
+                                            else (f"{ch[0]}={ch[1]}" if ch else None), **res})
         summary = {"total": len(results), "ok": sum(1 for x in results if x.get("ok")),
                    "failed": [f"{x['model_id']}/{x['mode_id']}/{x.get('variant_id')}" + (f"/{x['input']}" if x.get("input") else "")
                               for x in results if not x.get("ok")]}

@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Iterable
 
 STANDARD_DIRS = ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "clip_vision",
-                 "latent_upscale_models", "model_patches", "controlnet", "upscale_models", "embeddings"]
+                 "latent_upscale_models", "model_patches", "controlnet", "upscale_models", "embeddings",
+                 "geometry_estimation"]
 
 # имена подпапок разных программ -> тип ComfyUI
 SUBDIR_TYPES = {
@@ -14,7 +15,7 @@ SUBDIR_TYPES = {
     "text_encoders": "text_encoders", "clip": "text_encoders", "vae": "vae", "loras": "loras",
     "clip_vision": "clip_vision", "latent_upscale_models": "latent_upscale_models",
     "model_patches": "model_patches", "controlnet": "controlnet", "upscale_models": "upscale_models",
-    "embeddings": "embeddings",
+    "embeddings": "embeddings", "geometry_estimation": "geometry_estimation",
     # Forge / A1111
     "stable-diffusion": "checkpoints", "lora": "loras", "lycoris": "loras", "text_encoder": "text_encoders",
     "esrgan": "upscale_models", "realesrgan": "upscale_models",
@@ -34,6 +35,7 @@ TYPE_TITLES = {
     "controlnet": "ControlNet",
     "upscale_models": "Апскейлер",
     "embeddings": "Эмбеддинг",
+    "geometry_estimation": "Оценка глубины/геометрии (geometry_estimation)",
 }
 
 

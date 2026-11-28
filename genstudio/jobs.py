@@ -32,6 +32,10 @@ def _est():
     return estimator
 
 
+class _SkipCalib(Exception):
+    pass
+
+
 class JobState:
     def __init__(self, req: dict, kind: str = "generate"):
         self.id = uuid.uuid4().hex[:12]
@@ -220,7 +224,7 @@ class Generator:
             r = _est().estimate(req["model_id"], req["mode_id"], int(p["width"]), int(p["height"]),
                                 int(p.get("frames") or 1), int(p.get("steps") or 1),
                                 summary_for_estimator(self.hw_provider()), self.calibration(),
-                                variant_id=p.get("variant"), cfg=p.get("cfg"))
+                                variant_id=p.get("variant"), cfg=p.get("cfg"), **_ref_est_opts(p, req.get("files")))
             return float(r.get("seconds")) if r and r.get("seconds") is not None else None
         except Exception:  # noqa: BLE001
             return None
@@ -320,13 +324,19 @@ class Generator:
         j.t_end = time.time()
         measured = self._measured(j)
         measured["cfg"] = params.get("cfg")
+        # примеры/обработка добавляют работу, которой нет в базовой модели времени — калибровку не портим
+        skip_calib = mode_id in ("ref", "control") or (params.get("control_preprocess") or "none") != "none"
         try:
+            if skip_calib:
+                raise _SkipCalib()
             from .hardware import summary_for_estimator
             calib = _est().update_calibration(self.calibration(), mid, int(params["width"]), int(params["height"]),
                                               int(params["frames"]), int(params.get("steps") or 1), measured,
                                               hw=summary_for_estimator(self.hw_provider()), cfg=params.get("cfg"))
             if isinstance(calib, dict):
                 self.save_calibration(calib)
+        except _SkipCalib:
+            pass
         except Exception:  # noqa: BLE001
             log.exception("калибровка")
         if record:
@@ -341,6 +351,66 @@ class Generator:
         j.eta = 0
         self.on_change()
         return True
+
+    async def run_preprocess(self, kind: str, files: dict, params: dict | None = None,
+                             timeout: float = 3600) -> dict:
+        """Только обработка примера (поза/глубина/контуры) — для кнопки «Показать карту».
+        Результат переносится в папку входных файлов приложения: его можно сразу использовать как
+        готовую карту («Как есть»). Возвращает {token, kind, url, name}."""
+        wf = _wf()
+        client = await self.ensure_engine()
+        comfy_files = {}
+        for role, token in (files or {}).items():
+            if not token:
+                continue
+            src = paths.inputs_dir() / Path(str(token)).name
+            if not src.exists():
+                raise FileNotFoundError(f"Входной файл не найден: {token}")
+            comfy_files[role] = await client.upload(src, name=f"gs_{src.name}")
+        try:
+            prompt = wf.build_preprocess(kind, comfy_files, {**(params or {}), "nonce": uuid.uuid4().hex[:8]},
+                                         self.mm.installed_files_map())
+        except Exception as e:  # noqa: BLE001
+            ids = getattr(e, "file_ids", None)
+            if ids:
+                names = [Path((self.mm.files().get(f) or {}).get("filename", f)).name for f in ids]
+                raise RuntimeError("Не скачан инструмент: " + ", ".join(names)) from e
+            raise
+        pid = await client.queue_prompt(prompt)
+        t0 = time.time()
+        while True:
+            await asyncio.sleep(0.7)
+            h = await client.history(pid)
+            st = (h or {}).get("status") or {}
+            if st.get("status_str") == "error":
+                raise ComfyError(humanize_error(_hist_error(h)))
+            if st.get("completed"):
+                break
+            if time.time() - t0 > timeout:
+                await client.delete_from_queue(pid)
+                await client.interrupt(pid)
+                raise ComfyError("Обработка примера заняла слишком долго")
+        outs = outputs_from_history(h)
+        if not outs:
+            raise ComfyError("Движок не вернул карту")
+        o = outs[0]
+        out_dir = self.cfg.output_dir
+        local = out_dir / o["subfolder"] / o["filename"] if o["subfolder"] else out_dir / o["filename"]
+        data = local.read_bytes() if local.exists() else await client.view(o["filename"], o["subfolder"], o["type"])
+        import hashlib
+        token = "map_" + hashlib.sha1(data).hexdigest()[:16] + local.suffix.lower()
+        dest = paths.inputs_dir() / token
+        if not dest.exists():
+            dest.write_bytes(data)
+        try:
+            if local.exists():
+                local.unlink()
+        except OSError:
+            pass
+        kind_out = "video" if local.suffix.lower() in VIDEO_EXT else "image"
+        return {"token": token, "kind": kind_out, "url": f"/api/input/{token}",
+                "name": {"pose": "Карта позы", "depth": "Карта глубины", "canny": "Контуры"}.get(kind, "Карта")
+                        + local.suffix.lower()}
 
     def _measured(self, j: JobState) -> dict:
         total = (j.t_end or time.time()) - (j.t_exec or j.t_start)
@@ -459,6 +529,14 @@ class Generator:
         return False
 
 
+def _ref_est_opts(params: dict, files: dict | None) -> dict:
+    """Параметры оценщика для режимов с примерами: число примеров, обработка, примеры-картинки."""
+    files = files or {}
+    n_refs = sum(1 for k, v in files.items() if v and k.startswith("ref_image_"))
+    return {"n_refs": n_refs, "preprocess": params.get("control_preprocess") or "none",
+            "control_is_image": bool(files.get("control_image")) and not files.get("control_video")}
+
+
 def _hist_error(h: dict) -> str:
     for m in (h.get("status") or {}).get("messages") or []:
         if isinstance(m, list) and len(m) == 2 and m[0] == "execution_error":
@@ -491,6 +569,7 @@ def _tiny_png() -> bytes:
 
 
 VALIDATE_ROLES_VIDEO = {"control_video", "video", "ref_video"}
+MODEL_LOADERS_EXTRA = {"LoadDA3Model", "LoadMoGeModel"}   # загрузчики моделей без «Loader» в имени
 
 
 async def validate_prompt(gen: "Generator", model_id: str, mode_id: str, params: dict | None = None,
@@ -539,7 +618,7 @@ async def validate_prompt(gen: "Generator", model_id: str, mode_id: str, params:
             continue
         if role in VALIDATE_ROLES_VIDEO or role.endswith("_video"):
             files[role] = await client.upload(mp4, name="gs_validate.mp4")
-        elif role.endswith("image") or role in ("start_image", "end_image", "ref_image", "control_image"):
+        elif "image" in role:
             files[role] = await client.upload(png, name="gs_validate.png")
     installed = gen.mm.installed_files_map()
     cat_files = gen.mm.files()
@@ -566,9 +645,9 @@ async def validate_prompt(gen: "Generator", model_id: str, mode_id: str, params:
     missing, structural = [], {}
     for nid, ne in node_errors.items():
         errs = ne.get("errors") or []
-        if errs and all(e.get("type") == "value_not_in_list" and (prompt.get(nid, {}).get("class_type", "").endswith(
-                ("Loader", "LoaderGGUF", "LoaderModelOnly")) or "Loader" in prompt.get(nid, {}).get("class_type", ""))
-                for e in errs):
+        ct = prompt.get(nid, {}).get("class_type", "")
+        if errs and all(e.get("type") == "value_not_in_list" and ("Loader" in ct or ct in MODEL_LOADERS_EXTRA)
+                        for e in errs):
             missing.append({"node": nid, "class_type": ne.get("class_type"),
                             "details": [e.get("details") for e in errs]})
         else:

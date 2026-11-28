@@ -85,7 +85,7 @@ asyncio.run(nodes.init_extra_nodes(init_custom_nodes=False, init_api_nodes=False
 import execution  # noqa: E402
 
 FILES = {"start_image": "start.png", "end_image": "end.png", "control_video": "depth.mp4",
-         "ref_image": "start.png"}
+         "ref_image": "start.png", "ref_image_1": "start.png", "control_image": "depth.png"}
 
 
 def validate(prompt):
@@ -145,6 +145,54 @@ run("wan22_ti2v_5b/depth/control_image", "wan22_ti2v_5b", "depth", {"prompt": "x
     {"control_image": "depth.png"})
 run("wan22_ti2v_5b/depth/canny+ref", "wan22_ti2v_5b", "depth",
     {"prompt": "x", "seconds": 1, "control_preprocess": "canny"}, {"control_video": "depth.mp4", "ref_image": "start.png"})
+# Референсы / пример: все режимы управления × обработка примера × (видео | фото) + ref-режимы с 1..N примерами
+for m in cat["models"]:
+    for md in wf.list_modes(m["id"]):
+        ref = md.get("reference")
+        if not ref:
+            continue
+        mid, mode = m["id"], md["id"]
+        base = {"prompt": "the same pose, a knight in armor", "seed": 7}
+        if md["is_video"]:
+            base["seconds"] = 1
+        if ref["kind"] == "control":
+            pre = next(o for o in md["options"] if o["id"] == "control_preprocess")
+            for choice, _t in pre["choices"]:
+                for src in ref["roles"]:
+                    fl = {src: "depth.mp4" if src == "control_video" else "depth.png"}
+                    run(f"{mid}/{mode}/{choice}/{src}", mid, mode, dict(base, control_preprocess=choice), fl)
+                    if src == "control_video" and "start_image?" in md["inputs"]:
+                        run(f"{mid}/{mode}/{choice}/{src}+start", mid, mode, dict(base, control_preprocess=choice),
+                            dict(fl, start_image="start.png"))
+            for o in md["options"]:
+                if o["id"] == "ref_size":
+                    run(f"{mid}/{mode}/ref_size=custom/pose", mid, mode,
+                        dict(base, control_preprocess="pose", ref_size="custom", width=832, height=480),
+                        {"control_image": "start.png"})
+            for v in m["variants"]:
+                run(f"{mid}/{mode}/depth/{v['id']}", mid, mode, dict(base, control_preprocess="depth", variant=v["id"]),
+                    {ref["roles"][0]: "depth.mp4" if ref["roles"][0] == "control_video" else "depth.png"})
+        else:
+            many = {f"ref_image_{i}": ("start.png" if i % 2 else "end.png") for i in range(1, ref["max"] + 1)}
+            run(f"{mid}/{mode}/refs={ref['max']}", mid, mode, dict(base), many)
+            run(f"{mid}/{mode}/refs=1+gap", mid, mode, dict(base), {"ref_image_2": "end.png"})
+            if any(o["id"] == "ref_size" for o in md["options"]):
+                run(f"{mid}/{mode}/ref_size=custom", mid, mode, dict(base, ref_size="custom", width=768, height=1024),
+                    {"ref_image_1": "start.png", "ref_image_2": "end.png"})
+            if any(o["id"] == "ref_strength" for o in md["options"]):
+                run(f"{mid}/{mode}/strength=0.6", mid, mode, dict(base, ref_strength=0.6), {"ref_image_1": "start.png"})
+
+# Предпросмотр карты (только обработка примера)
+for kind in ("pose", "depth", "canny"):
+    for src, fn in (("control_video", "depth.mp4"), ("control_image", "start.png")):
+        label = f"preview/{kind}/{src}"
+        try:
+            p = wf.build_preprocess(kind, {src: fn}, {"frames": 9}, installed)
+            ok, err = validate(p)
+            results.append((label, ok, "" if ok else json.dumps(err, ensure_ascii=False, default=str)[:1500]))
+        except Exception as e:  # noqa: BLE001
+            results.append((label, False, repr(e)))
+
 run("wan22_ti2v_5b/t2v/weight_dtype_fp8", "wan22_ti2v_5b", "t2v", {"prompt": "x", "seconds": 1, "weight_dtype": "fp8_e4m3fn"})
 run("ideogram4/t2i/quality", "ideogram4", "t2i", {"prompt": "poster", "quality": "quality"})
 
@@ -155,6 +203,12 @@ for label, mid, mode, params, files, inst in [
     ("expect-error: нет файлов модели", "wan22_ti2v_5b", "t2v", {"prompt": "x"}, {}, {}),
     ("expect-error: пустой промпт", "sdxl", "t2i", {"prompt": ""}, {}, installed),
     ("expect-error: HunyuanImage 3", "hunyuan_image3", "t2i", {"prompt": "x"}, {}, installed),
+    ("expect-error: ref без примеров", "flux2_klein_4b", "ref", {"prompt": "x"}, {}, installed),
+    ("expect-error: control без примера", "qwen_image", "control", {"prompt": "x"}, {}, installed),
+    ("expect-error: pose без SDPose", "qwen_image", "control", {"prompt": "x", "control_preprocess": "pose"},
+     {"control_image": "start.png"}, {k: v for k, v in installed.items() if k != "sdpose_wholebody_fp16"}),
+    ("expect-error: неизвестная обработка", "wan22_ti2v_5b", "depth", {"prompt": "x", "control_preprocess": "blur"},
+     {"control_image": "start.png"}, installed),
 ]:
     try:
         wf.build_prompt(mid, mode, params, files, inst)
@@ -181,6 +235,12 @@ results.append(("required_files wan5b/depth = " + ",".join(rf),
                 set(rf) == {"wan22_fun_control_5b_bf16", "umt5_xxl_fp8", "wan22_vae"}, ""))
 rf = wf.required_files("wan22_14b", "i2v", {"lightx2v": True})
 results.append(("required_files wan14b/i2v+lightx2v = " + ",".join(rf), len(rf) == 6, ""))
+rf = wf.required_files("qwen_image", "control", {"control_preprocess": "depth"})
+results.append(("required_files qwen/control/depth = " + ",".join(rf),
+                {"qwen_image_union_lora", "da3_mono_large"} <= set(rf) and "sdpose_wholebody_fp16" not in rf, ""))
+rf = wf.required_files("ltx23", "control", {"control_preprocess": "canny"})
+results.append(("required_files ltx23/control/canny = " + ",".join(rf),
+                "ltx23_ic_union_lora" in rf and not set(rf) & {"da3_mono_large", "sdpose_wholebody_fp16"}, ""))
 
 if args.execute_video:
     # реальное выполнение CreateVideo + SaveVideo (как в наших графах) на CPU
@@ -189,13 +249,13 @@ if args.execute_video:
          "3": {"class_type": "CreateVideo", "inputs": {"images": ["2", 0], "fps": 24.0}},
          "4": {"class_type": "SaveVideo", "inputs": {"video": ["3", 0], "filename_prefix": "GenStudio/test",
                                                      "format": "mp4", "format.codec": "h264"}}}
+    class _S:
+        client_id = None
+        last_node_id = None
+        def send_sync(self, *a, **k):
+            pass
     ok, err = validate(g)
     if ok:
-        class _S:
-            client_id = None
-            last_node_id = None
-            def send_sync(self, *a, **k):
-                pass
         ex = execution.PromptExecutor(_S(), cache_type=False, cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
         ex.execute(g, "exec1", {}, ["4"])
         outs = []
@@ -205,6 +265,17 @@ if args.execute_video:
                         any(o.endswith(".mp4") for o in outs), "" if ex.success else str(ex.status_messages)[-800:]))
     else:
         results.append(("execute video graph validate", False, str(err)))
+    # реальное выполнение «Показать карту» для контуров (без моделей): видео → mp4, фото → png
+    for src, fn in (("control_video", "depth.mp4"), ("control_image", "start.png")):
+        g = wf.build_preprocess("canny", {src: fn}, {"frames": 9, "nonce": src}, installed)
+        out_node = next(k for k, v in g.items() if v["class_type"] in ("SaveVideo", "SaveImage"))
+        before = {os.path.join(r_, f) for r_, _d, fs in os.walk(OUTPUT) for f in fs}
+        ex = execution.PromptExecutor(_S(), cache_type=False, cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
+        ex.execute(g, "exec_" + src, {}, [out_node])
+        new = {os.path.join(r_, f) for r_, _d, fs in os.walk(OUTPUT) for f in fs} - before
+        want = ".mp4" if src == "control_video" else ".png"
+        results.append((f"execute preview canny {src} -> " + ",".join(os.path.relpath(o, OUTPUT) for o in new),
+                        ex.success and any(o.endswith(want) for o in new), "" if ex.success else str(ex.status_messages)[-800:]))
 
 nok = 0
 for label, ok, msg in results:

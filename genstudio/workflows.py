@@ -22,10 +22,17 @@ params (все необязательны, кроме prompt):
     weight_dtype     — "default" | "fp8_e4m3fn" | "fp8_e4m3fn_fast" | "fp8_e5m2" (для UNETLoader),
     loras            — [{"file": "<имя lora>", "strength": 1.0, "target": "both|high|low"}],
     lightx2v / turbo / lightning — ускоряющие LoRA из каталога (если установлены),
-    control_preprocess — "none" | "canny" (режим depth: контур из обычного видео/картинки),
-    control_strength — не используется Wan Fun (зарезервировано),
+    control_preprocess — "none" | "canny" | "pose" | "depth" — как сделать управляющую карту из примера
+                       (none — файл уже карта; pose — SDPose; depth — Depth Anything 3; canny — контуры),
+    ref_strength     — сила примера (LoRA-референса / IC-LoRA / направляющей), где у узла есть сила,
+    ref_size         — "ref" (размер результата как у первого примера) | "custom" (width/height),
     quality          — для Ideogram: "default" | "quality".
-files: {"start_image", "end_image", "control_video", "control_image", "ref_image"} — имена в ComfyUI/input.
+files: {"start_image", "end_image", "control_video", "control_image", "ref_image",
+        "ref_image_1".."ref_image_N"} — имена в ComfyUI/input.
+Режимы «По примеру» (ref) и «Поза/глубина/контуры из примера» (control) — только нативные узлы ComfyUI
+по официальным шаблонам (image_flux2, image_flux2_klein_image_edit_*, image_krea2_turbo_int8_image_style_reference,
+image_qwen_image_union_control_lora, video_ltx2_3_ic_lora, utility_sdpose_ood_*, utility_depth_anything3_*).
+Дополнительно: build_preprocess(kind, files, params, installed) — граф «только карта» для предпросмотра.
 """
 from __future__ import annotations
 
@@ -163,16 +170,22 @@ def snap_resolution(model_id: str, width: int, height: int) -> tuple[int, int]:
 _MODE_TITLES = {
     "t2v": "Текст → видео", "t2i": "Текст → фото", "i2v": "Кадр → видео",
     "depth": "Управление глубиной / контуром / позой", "flf": "Первый + последний кадр",
+    "ref": "По примеру", "control": "Поза / глубина / контуры из примера",
 }
 
+# Общие «инструменты» для автоматических карт (файлы каталога, общие для всех моделей)
+TOOL_FILES = {"pose": "sdpose_wholebody_fp16", "depth": "da3_mono_large"}
 
-def _mode(mid, title_id, inputs, is_video, defaults, options=None, notes=None, needs_extra=None):
+
+def _mode(mid, title_id, inputs, is_video, defaults, options=None, notes=None, needs_extra=None, reference=None):
     d = {"id": title_id, "title": _MODE_TITLES[title_id], "inputs": inputs, "is_video": is_video,
-         "defaults": defaults, "options": options or []}
+         "defaults": defaults, "options": json.loads(json.dumps(options or []))}   # копии: сервер дописывает поля
     if notes:
         d["notes"] = notes
     if needs_extra:
         d["needs_extra"] = needs_extra
+    if reference:
+        d["reference"] = reference
     sp = SPECS[mid]
     d["presets"] = {k: list(v) for k, v in sp["presets"].items()}
     d["res_multiple"] = sp["res_mult"]
@@ -188,11 +201,48 @@ _OPT_TURBO_MM = {"id": "turbo", "title": "Turbo LoRA (8 шагов)", "type": "b
 _OPT_TURBO_F2 = {"id": "turbo", "title": "Turbo LoRA (8 шагов)", "type": "bool", "default": False, "needs_extra": "turbo"}
 _OPT_LIGHTNING = {"id": "lightning", "title": "Lightning LoRA (8 шагов)", "type": "bool", "default": False,
                   "needs_extra": "lightning"}
-_OPT_PREPROC = {"id": "control_preprocess", "title": "Подготовка управляющего видео", "type": "choice",
-                "default": "none", "choices": [["none", "Уже карта глубины/контура/позы"],
-                                               ["canny", "Сделать контур (Canny) из обычного видео"]]}
+_PREPROC_CHOICES = [["pose", "Поза"], ["depth", "Глубина"], ["canny", "Контуры"], ["none", "Как есть — уже готовая карта"]]
+_PREPROC_HINTS = {"pose": "Скелет людей из обычного фото или видео (SDPose) — повторит позы и движения.",
+                  "depth": "Карта глубины из обычного фото или видео (Depth Anything 3) — повторит объёмы и планы, "
+                           "подходит для превиза.",
+                  "canny": "Контуры из обычного фото или видео — повторит линии и композицию точнее всего.",
+                  "none": "Файл уже является картой глубины, позы или контуров (например, рендер превиза) — "
+                          "используется без обработки."}
+
+
+def _opt_preproc(default: str) -> dict:
+    return {"id": "control_preprocess", "title": "Что взять из примера", "type": "choice", "default": default,
+            "choices": [list(c) for c in _PREPROC_CHOICES], "hints": dict(_PREPROC_HINTS), "group": "ref",
+            "choice_files": {k: [v] for k, v in TOOL_FILES.items()}}
+
+
+def _opt_strength(default: float, mx: float = 1.5, title: str = "Сила примера") -> dict:
+    return {"id": "ref_strength", "title": title, "type": "range", "min": 0.0, "max": mx, "step": 0.05,
+            "default": default, "group": "ref"}
+
+
+_OPT_REF_SIZE = {"id": "ref_size", "title": "Размер результата", "type": "choice", "default": "ref", "group": "ref",
+                 "choices": [["ref", "Как у первого примера"], ["custom", "Как задано в «Разрешении»"]]}
+
+
+def _ref_images(n: int, hint: str) -> dict:
+    return {"kind": "images", "roles": [f"ref_image_{i}" for i in range(1, n + 1)], "min": 1, "max": n,
+            "title": "Пример / референс" if n == 1 else f"Примеры / референсы (до {n})", "hint": hint}
+
+
+def _ref_inputs(n: int) -> list[str]:
+    return ["ref_image_1"] + [f"ref_image_{i}?" for i in range(2, n + 1)]
+
+
+def _ref_control(video: bool, hint: str) -> dict:
+    return {"kind": "control", "roles": ["control_video", "control_image"] if video else ["control_image"],
+            "accept": "media" if video else "image", "preview": True, "preprocess_option": "control_preprocess",
+            "title": "Пример / референс", "hint": hint}
 _OPT_IDEO_Q = {"id": "quality", "title": "Качество", "type": "choice", "default": "default",
                "choices": [["default", "Обычное (20 шагов)"], ["quality", "Высокое (48 шагов)"]]}
+
+
+REF_MAX = {"flux2_dev": 6, "flux2_klein_4b": 4, "flux2_klein_9b": 4, "krea2_turbo": 3}
 
 
 def list_modes(model_id: str) -> list[dict]:
@@ -204,9 +254,11 @@ def list_modes(model_id: str) -> list[dict]:
             _mode(m, "t2i", ["prompt", "negative"], False, dict(W5, width=1280, height=704, seconds=0)),
             _mode(m, "i2v", ["prompt", "negative", "start_image"], True, dict(W5)),
             _mode(m, "depth", ["prompt", "negative", "control_video|control_image", "ref_image?"], True, dict(W5),
-                  options=[_OPT_PREPROC], needs_extra="fun_control",
-                  notes="control_video — видео карты глубины/контура/позы; либо одна картинка control_image "
-                        "(растягивается на всю длину). ref_image — необязательный референсный кадр."),
+                  options=[_opt_preproc("none")], needs_extra="fun_control",
+                  reference=_ref_control(True, "Обычное видео или фото (например, рендер превиза или ролик с "
+                                               "телефона) — движение и композиция будут взяты из него."),
+                  notes="Пример — видео или одна картинка (растягивается на всю длину). Референсный кадр — "
+                        "необязательный: задаёт внешность и цвета."),
             _mode(m, "flf", ["prompt", "negative", "start_image", "end_image"], True, dict(W5, cfg=6.0),
                   needs_extra="fun_inpaint"),
         ]
@@ -225,8 +277,17 @@ def list_modes(model_id: str) -> list[dict]:
         D = {"width": 896, "height": 512, "steps": 11, "cfg": 1.0, "fps": SPECS[m]["fps"], "seconds": 3,
              "negative": LTX_NEG, "fixed_steps": True}
         n = "Два прохода (8 шагов в половинном разрешении + 3 шага после апскейла латента); видео со звуком."
-        return [_mode(m, "t2v", ["prompt", "negative"], True, dict(D), notes=n),
-                _mode(m, "i2v", ["prompt", "negative", "start_image"], True, dict(D), notes=n)]
+        res = [_mode(m, "t2v", ["prompt", "negative"], True, dict(D), notes=n),
+               _mode(m, "i2v", ["prompt", "negative", "start_image"], True, dict(D), notes=n)]
+        if m == "ltx23":
+            res.append(_mode(m, "control", ["prompt", "negative", "control_video|control_image", "start_image?"], True,
+                             dict(D, steps=8), options=[_opt_preproc("canny"), _opt_strength(1.0, 1.0)],
+                             needs_extra="ic_union",
+                             reference=_ref_control(True, "Обычное видео или фото (превиз, ролик с телефона): "
+                                                          "модель повторит позы, глубину или контуры."),
+                             notes="IC-LoRA Union Control (официальный шаблон LTX-2.3): один проход 8 шагов, видео "
+                                   "со звуком. Стартовый кадр — необязательный: задаёт внешность первого кадра."))
+        return res
     if m == "hunyuan15":
         D = {"width": 848, "height": 480, "steps": 20, "cfg": 6.0, "fps": 24, "seconds": 3, "negative": ""}
         return [_mode(m, "t2v", ["prompt", "negative"], True, dict(D)),
@@ -237,21 +298,47 @@ def list_modes(model_id: str) -> list[dict]:
         return [_mode(m, "t2v", ["prompt"], True, dict(D), options=[_OPT_TURBO_MM]),
                 _mode(m, "i2v", ["prompt", "start_image"], True, dict(D), options=[_OPT_TURBO_MM])]
     if m == "krea2_turbo":
-        return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0,
-                                                    "no_cfg": True})]
+        D = {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0, "no_cfg": True}
+        return [_mode(m, "t2i", ["prompt"], False, dict(D)),
+                _mode(m, "ref", ["prompt"] + _ref_inputs(REF_MAX[m]), False, dict(D),
+                      options=[_opt_strength(1.0, 1.5, "Сила стиля")], needs_extra="style_ref",
+                      reference=_ref_images(REF_MAX[m], "Картинка-образец стиля: цвет, свет, фактура, манера. "
+                                                        "Что изображено — задаёт промпт."),
+                      notes="Style Reference LoRA (официальный шаблон Krea 2): стиль берётся из примера, "
+                            "содержание — из промпта.")]
     if m == "flux2_dev":
-        return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 20, "cfg": 4.0,
-                                                    "cfg_is_guidance": True, "steps_turbo": 8},
-                      options=[_OPT_TURBO_F2])]
+        D = {"width": 1024, "height": 1024, "steps": 20, "cfg": 4.0, "cfg_is_guidance": True, "steps_turbo": 8}
+        return [_mode(m, "t2i", ["prompt"], False, dict(D), options=[_OPT_TURBO_F2]),
+                _mode(m, "ref", ["prompt"] + _ref_inputs(REF_MAX[m]), False, dict(D),
+                      options=[_OPT_TURBO_F2, _OPT_REF_SIZE],
+                      reference=_ref_images(REF_MAX[m], "Фото людей, предметов, места, позы или стиля. В промпте "
+                                                        "скажите, что взять: «эта поза», «этот костюм», «как на "
+                                                        "фото 2»."),
+                      notes="Каждый пример добавляется как референс (ReferenceLatent): можно редактировать фото "
+                            "или собирать сцену из нескольких картинок.")]
     if m in ("flux2_klein_4b", "flux2_klein_9b"):
-        return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 4, "cfg": 1.0})]
+        D = {"width": 1024, "height": 1024, "steps": 4, "cfg": 1.0}
+        return [_mode(m, "t2i", ["prompt"], False, dict(D)),
+                _mode(m, "ref", ["prompt"] + _ref_inputs(REF_MAX[m]), False, dict(D), options=[_OPT_REF_SIZE],
+                      reference=_ref_images(REF_MAX[m], "Фото для редактирования или образцы (человек, предмет, "
+                                                        "поза, стиль). В промпте скажите, что сделать: «поставь "
+                                                        "в эту позу», «надень эту сумку»."),
+                      notes="Редактирование и сборка по примерам (официальный шаблон FLUX.2 klein image edit), "
+                            "4 шага.")]
     if m == "flux1_dev":
         return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 20, "cfg": 3.5,
                                                     "cfg_is_guidance": True})]
     if m == "qwen_image":
         return [_mode(m, "t2i", ["prompt", "negative"], False, {"width": 1328, "height": 1328, "steps": 20, "cfg": 4.0,
                                                                 "negative": "", "steps_turbo": 8},
-                      options=[_OPT_LIGHTNING])]
+                      options=[_OPT_LIGHTNING]),
+                _mode(m, "control", ["prompt", "negative", "control_image"], False,
+                      {"width": 1024, "height": 1024, "steps": 20, "cfg": 2.5, "negative": " ", "steps_turbo": 8},
+                      options=[_OPT_LIGHTNING, _opt_preproc("canny"), _opt_strength(1.0, 1.5), _OPT_REF_SIZE],
+                      needs_extra="union_control",
+                      reference=_ref_control(False, "Обычное фото: из него возьмётся поза, глубина или контуры, "
+                                                    "а всё остальное — из промпта."),
+                      notes="Union Control LoRA (официальный шаблон Qwen-Image): поза, глубина, контуры.")]
     if m == "ideogram4":
         return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 20, "cfg": 7.0},
                       options=[_OPT_IDEO_Q],
@@ -492,7 +579,7 @@ def _wan5b(mode_id, params, files, ctx: _Ctx):
         lat = g.add("Wan22ImageToVideoLatent", **li)
         p_ref, n_ref, l_ref = _o(pos), _o(negn), _o(lat)
     elif mode_id == "depth":
-        ctrl = _control_frames(g, files, params, frames)
+        ctrl = _control_frames(g, files, params, frames, ctx, CANNY[mid])
         fc = dict(positive=_o(pos), negative=_o(negn), vae=_o(vae), width=w, height=h, length=frames, batch_size=1,
                   control_video=ctrl)
         ref = _img(g, files, "ref_image", required=False)
@@ -517,21 +604,112 @@ def _wan5b(mode_id, params, files, ctx: _Ctx):
     return g.nodes
 
 
-def _control_frames(g: _G, files: dict, params: dict, frames: int) -> list:
-    """Управляющие кадры: видео (LoadVideo → GetVideoComponents) или одна картинка, повторённая frames раз."""
+CANNY = {"wan22_ti2v_5b": (0.1, 0.6), "qwen_image": (0.26, 0.35), "ltx23": (0.4, 0.8)}
+
+
+def _preproc_kind(params: dict) -> str:
+    k = (params.get("control_preprocess") or "none").strip()
+    if k not in ("none", "canny", "pose", "depth"):
+        raise WorkflowError(f"Неизвестная обработка примера: {k}")
+    return k
+
+
+def _preprocess(g: _G, img: list, kind: str, ctx: "_Ctx", params: dict, video: bool, canny=(0.1, 0.6)) -> list:
+    """Управляющая карта из обычного фото/видео нативными узлами ComfyUI.
+    pose  — SDPose (utility_sdpose_ood_*), depth — Depth Anything 3 (utility_depth_anything3_*), canny — Canny."""
+    if kind == "none":
+        return img
+    if kind == "canny":
+        return _o(g.add("Canny", image=img, low_threshold=float(params.get("canny_low", canny[0])),
+                        high_threshold=float(params.get("canny_high", canny[1]))))
+    if kind == "pose":
+        ck = g.add("CheckpointLoaderSimple", ckpt_name=ctx.name(TOOL_FILES["pose"]))
+        rs = g.add("ResizeImageMaskNode", input=img, resize_type="scale longer dimension",
+                   **{"resize_type.longer_size": 1024}, scale_method="lanczos" if video else "area")
+        kp = g.add("SDPoseKeypointExtractor", model=_o(ck, 0), vae=_o(ck, 2), image=_o(rs), batch_size=16)
+        return _o(g.add("SDPoseDrawKeypoints", keypoints=_o(kp), draw_body=True, draw_hands=True, draw_face=True,
+                        draw_feet=True, stick_width=4, face_point_size=2, score_threshold=0.5, draw_head=True))
+    if kind == "depth":
+        m = g.add("LoadDA3Model", model_name=ctx.name(TOOL_FILES["depth"]), weight_dtype="default")
+        inf = g.add("DA3Inference", da3_model=_o(m), image=img, resolution=504,
+                    resize_method="lower_bound_resize" if video else "upper_bound_resize", mode="mono")
+        return _o(g.add("DA3Render", da3_geometry=_o(inf), output="depth",
+                        **{"output.normalization": "v2_style", "output.apply_sky_clip": False}))
+    raise WorkflowError(f"Неизвестная обработка примера: {kind}")
+
+
+def _control_frames(g: _G, files: dict, params: dict, frames: int, ctx: "_Ctx" = None, canny=(0.1, 0.6)) -> list:
+    """Управляющие кадры: видео (LoadVideo → GetVideoComponents → первые frames кадров) или одна картинка,
+    повторённая frames раз. Обработка (поза/глубина/контуры) — до повторения картинки, чтобы считать один кадр."""
     files = files or {}
+    kind = _preproc_kind(params)
     if files.get("control_video"):
         lv = g.add("LoadVideo", file=files["control_video"])
         ref = _o(g.add("GetVideoComponents", video=_o(lv)), 0)
-    elif files.get("control_image"):
-        li = g.add("LoadImage", image=files["control_image"])
-        ref = _o(g.add("RepeatImageBatch", image=_o(li), amount=int(frames)))
+        ref = _o(g.add("ImageFromBatch", image=ref, batch_index=0, length=int(frames)))
+        return _preprocess(g, ref, kind, ctx, params, True, canny)
+    if files.get("control_image"):
+        li = _o(g.add("LoadImage", image=files["control_image"]))
+        li = _preprocess(g, li, kind, ctx, params, False, canny)
+        return _o(g.add("RepeatImageBatch", image=li, amount=int(frames)))
+    raise WorkflowError("Загрузите пример: видео или фото (или готовую карту глубины/контура/позы)")
+
+
+def _ref_list(files: dict, n_max: int) -> list[str]:
+    """Имена загруженных примеров ref_image_1..N (без пропусков), минимум один."""
+    files = files or {}
+    names = [files[f"ref_image_{i}"] for i in range(1, n_max + 1) if files.get(f"ref_image_{i}")]
+    if not names:
+        raise WorkflowError("Добавьте хотя бы одну картинку-пример")
+    return names
+
+
+def _strength(params: dict, default: float = 1.0) -> float:
+    return _num(params, "ref_strength", default)
+
+
+# ------------------------------------------------------------------ предпросмотр карты
+def build_preprocess(kind: str, files: dict, params: dict | None, installed_files: dict) -> dict:
+    """Граф «только карта»: фото → PNG, видео → MP4 (первые params.frames кадров, по умолчанию до 121).
+    kind: pose | depth | canny. Выход — SaveImage/SaveVideo с префиксом GenStudio_preview/map_<kind>."""
+    params = dict(params or {})
+    params["control_preprocess"] = kind
+    if kind not in ("pose", "depth", "canny"):
+        raise WorkflowError("Для предпросмотра выберите «Поза», «Глубина» или «Контуры»")
+
+    class _PCtx:
+        def __init__(self, inst):
+            self.installed = inst or {}
+
+        def name(self, fid):
+            if fid not in self.installed:
+                raise MissingFilesError([fid])
+            return self.installed[fid]
+
+    ctx = _PCtx(installed_files)
+    files = files or {}
+    g = _G()
+    canny = CANNY.get(params.get("model_id") or "", (0.1, 0.6))
+    prefix = f"GenStudio_preview/map_{kind}" + (f"_{params['nonce']}" if params.get("nonce") else "")
+    if files.get("control_video"):
+        frames = max(1, min(int(_num(params, "frames", 121, int)), 481))
+        lv = g.add("LoadVideo", file=files["control_video"])
+        comp = g.add("GetVideoComponents", video=_o(lv))
+        ref = _o(g.add("ImageFromBatch", image=_o(comp, 0), batch_index=0, length=frames))
+        ref = _o(g.add("ResizeImageMaskNode", input=ref, resize_type="scale longer dimension",
+                       **{"resize_type.longer_size": 1024}, scale_method="area"))
+        out = _preprocess(g, ref, kind, ctx, params, True, canny)
+        v = g.add("CreateVideo", images=out, fps=_o(comp, 2))
+        g.add("SaveVideo", video=_o(v), filename_prefix=prefix, format="mp4", **{"format.codec": "h264"})
     else:
-        raise WorkflowError("Загрузите управляющее видео (карту глубины/контура/позы) или картинку")
-    if (params.get("control_preprocess") or "none") == "canny":
-        ref = _o(g.add("Canny", image=ref, low_threshold=float(params.get("canny_low", 0.1)),
-                       high_threshold=float(params.get("canny_high", 0.6))))
-    return ref
+        name = files.get("control_image") or files.get("image")
+        if not name:
+            raise WorkflowError("Загрузите фото или видео-пример")
+        ref = _o(g.add("LoadImage", image=name))
+        ref = _o(g.add("ResizeImageMaskNode", input=ref, resize_type="scale longer dimension",
+                       **{"resize_type.longer_size": 1024}, scale_method="area"))
+        _save_image(g, _preprocess(g, ref, kind, ctx, params, False, canny), prefix)
+    return g.nodes
 
 
 # ------------------------------------------------------------------ Wan 2.2 14B
@@ -597,7 +775,55 @@ def _wan14b(mode_id, params, files, ctx: _Ctx):
 
 
 # ------------------------------------------------------------------ LTX-2.3 / LTX-2.5
+def _ltx23_control(params, files, ctx: _Ctx):
+    """LTX-2.3 + IC-LoRA Union Control (шаблон video_ltx2_3_ic_lora): один проход 8 шагов, guide = карта."""
+    model_id, mode_id = "ltx23", "control"
+    md, w, h, frames, prompt, neg, seed = _common(model_id, mode_id, params)
+    fps = int(round(_num(params, "fps", md["defaults"]["fps"])))
+    steps = _num(params, "steps", md["defaults"]["steps"], int)
+    g = _G()
+    ck_fid = ctx.vfile("ltx23_dev_fp8", "ltx23_distilled_fp8", "ltx23_uncensored_fp8")
+    ck_name = params.get("model_file") or ctx.name(ck_fid)
+    te, ic = ctx.need("gemma3_12b_fp4", "ltx23_ic_union_lora")
+    ck = g.add("CheckpointLoaderSimple", ckpt_name=ck_name)
+    model, vae = _o(ck, 0), _o(ck, 2)
+    audio_vae = _o(g.add("LTXVAudioVAELoader", ckpt_name=ck_name))
+    clip = _o(g.add("LTXAVTextEncoderLoader", text_encoder=te, ckpt_name=ck_name, device="default"))
+    is_dev = ck_fid == "ltx23_dev_fp8" and not params.get("model_file")
+    if params.get("distilled_lora") is not None:
+        is_dev = bool(params["distilled_lora"])
+    if is_dev:
+        model = _o(g.add("LoraLoaderModelOnly", model=model, lora_name=ctx.name("ltx23_distilled_lora"),
+                         strength_model=0.5))
+    model = _o(g.add("LoraLoaderModelOnly", model=model, lora_name=ic, strength_model=1.0))
+    icp = g.add("GetICLoRAParameters", iclora_model=model)
+    model = _apply_loras(g, model, params.get("loras"))
+    ctrl = _control_frames(g, files, params, frames, ctx, CANNY[model_id])
+    pos = g.add("CLIPTextEncode", clip=clip, text=prompt)
+    negn = g.add("CLIPTextEncode", clip=clip, text=neg)
+    cond = g.add("LTXVConditioning", positive=_o(pos), negative=_o(negn), frame_rate=float(fps))
+    vlat = _o(g.add("EmptyLTXVLatentVideo", width=w, height=h, length=frames, batch_size=1))
+    start = _img(g, files, "start_image", required=False)
+    if start is not None:
+        vlat = _o(g.add("LTXVImgToVideoInplace", vae=vae, image=start, latent=vlat, strength=1.0, bypass=False))
+    guide = g.add("LTXVAddGuide", positive=_o(cond, 0), negative=_o(cond, 1), vae=vae, latent=vlat, image=ctrl,
+                  frame_idx=0, strength=_strength(params, 1.0), iclora_parameters=_o(icp))
+    alat = g.add("LTXVEmptyLatentAudio", frames_number=frames, frame_rate=fps, batch_size=1, audio_vae=audio_vae)
+    av = g.add("LTXVConcatAVLatent", video_latent=_o(guide, 2), audio_latent=_o(alat))
+    ks = g.add("KSampler", model=model, positive=_o(guide, 0), negative=_o(guide, 1), latent_image=_o(av), seed=seed,
+               steps=steps, cfg=1.0, sampler_name="euler_ancestral", scheduler="linear_quadratic", denoise=1.0)
+    sep = g.add("LTXVSeparateAVLatent", av_latent=_o(ks))
+    crop = g.add("LTXVCropGuides", positive=_o(guide, 0), negative=_o(guide, 1), latent=_o(sep, 0))
+    dec = g.add("VAEDecodeTiled", samples=_o(crop, 2), vae=vae, tile_size=768, overlap=64, temporal_size=4096,
+                temporal_overlap=64)
+    aud = g.add("LTXVAudioVAEDecode", samples=_o(sep, 1), audio_vae=audio_vae)
+    _save_video(g, _o(dec), fps, _prefix(model_id, mode_id), audio=_o(aud))
+    return g.nodes
+
+
 def _ltx(model_id, mode_id, params, files, ctx: _Ctx):
+    if mode_id == "control":
+        return _ltx23_control(params, files, ctx)
     md, w, h, frames, prompt, neg, seed = _common(model_id, mode_id, params)
     fps = int(round(_num(params, "fps", md["defaults"]["fps"])))
     g = _G()
@@ -760,10 +986,31 @@ def _krea2(mode_id, params, files, ctx: _Ctx):
     g = _G()
     unet_name = params.get("model_file") or ctx.name(ctx.vfile("krea2_turbo_fp8", "krea2_turbo_int8"))
     te, vae_n = ctx.need("qwen3vl_4b_fp8", "qwen_image_vae")
-    model = _apply_loras(g, _o(g.add("UNETLoader", unet_name=unet_name, weight_dtype=ctx.weight_dtype())),
-                         params.get("loras"))
+    model = _o(g.add("UNETLoader", unet_name=unet_name, weight_dtype=ctx.weight_dtype()))
+    if mode_id == "ref":
+        refs = _ref_list(files, REF_MAX[mid])
+        lora = ctx.name("krea2_style_ref_lora")
+        model = _o(g.add("LoraLoaderModelOnly", model=model, lora_name=lora, strength_model=_strength(params, 1.0)))
+    model = _apply_loras(g, model, params.get("loras"))
     clip = g.add("CLIPLoader", clip_name=te, type="krea2", device="default")
     vae = g.add("VAELoader", vae_name=vae_n)
+    if mode_id == "ref":
+        # шаблон image_krea2_turbo_int8_image_style_reference (без «улучшения промпта» TextGenerate)
+        model = _o(g.add("ModelSamplingFlux", model=model, max_shift=1.15, base_shift=0.5, width=w, height=h))
+        imgs = {f"image{i + 1}": _o(g.add("LoadImage", image=n)) for i, n in enumerate(refs[:3])}
+        enc = g.add("TextEncodeQwenImageEditPlus", clip=_o(clip), prompt=prompt, vae=_o(vae), **imgs)
+        pos = g.add("FluxKontextMultiReferenceLatentMethod", conditioning=_o(enc),
+                    reference_latents_method="index_timestep_zero")
+        negz = g.add("ConditioningZeroOut", conditioning=_o(pos))
+        guider = g.add("CFGGuider", model=model, positive=_o(pos), negative=_o(negz), cfg=_num(params, "cfg", d["cfg"]))
+        lat = g.add("EmptyLatentImage", width=w, height=h, batch_size=1)
+        smp = g.add("SamplerCustomAdvanced", noise=_o(g.add("RandomNoise", noise_seed=seed)), guider=_o(guider),
+                    sampler=_o(g.add("KSamplerSelect", sampler_name="euler")),
+                    sigmas=_o(g.add("BasicScheduler", model=model, scheduler="simple",
+                                    steps=_num(params, "steps", d["steps"], int), denoise=1.0)),
+                    latent_image=_o(lat))
+        _save_image(g, _o(g.add("VAEDecode", samples=_o(smp), vae=_o(vae))), _prefix(mid, mode_id))
+        return g.nodes
     pos = g.add("CLIPTextEncode", clip=_o(clip), text=prompt)
     negz = g.add("ConditioningZeroOut", conditioning=_o(pos))
     lat = g.add("EmptyLatentImage", width=w, height=h, batch_size=1)
@@ -801,16 +1048,39 @@ def _flux2(model_id, mode_id, params, files, ctx: _Ctx):
     clip = g.add("CLIPLoader", clip_name=te, type="flux2", device="default")
     vae = g.add("VAELoader", vae_name=vae_n)
     pos = g.add("CLIPTextEncode", clip=_o(clip), text=prompt)
+    ref_lats, size = [], (w, h)
+    if mode_id == "ref":
+        # шаблоны image_flux2 (dev) и image_flux2_klein_image_edit_*: каждый пример → 1 Мп → VAEEncode →
+        # ReferenceLatent (цепочкой); размер результата — как у первого примера (GetImageSize) или заданный
+        method = "lanczos" if model_id == "flux2_dev" else "nearest-exact"
+        first = None
+        for n in _ref_list(files, REF_MAX[model_id]):
+            sc = g.add("ImageScaleToTotalPixels", image=_o(g.add("LoadImage", image=n)), upscale_method=method,
+                       megapixels=1.0, resolution_steps=1)
+            first = first or sc
+            ref_lats.append(_o(g.add("VAEEncode", pixels=_o(sc), vae=_o(vae))))
+        if (params.get("ref_size") or "ref") == "ref":
+            gs = g.add("GetImageSize", image=_o(first))
+            size = (_o(gs, 0), _o(gs, 1))
+
+    def chain(c):
+        for rl in ref_lats:
+            c = _o(g.add("ReferenceLatent", conditioning=c, latent=rl))
+        return c
     if model_id == "flux2_dev":
         fg = g.add("FluxGuidance", conditioning=_o(pos), guidance=_num(params, "cfg", d["cfg"]))
-        guider = g.add("BasicGuider", model=model, conditioning=_o(fg))
+        guider = g.add("BasicGuider", model=model, conditioning=chain(_o(fg)))
+    elif mode_id == "ref":
+        negz = g.add("ConditioningZeroOut", conditioning=_o(pos))
+        guider = g.add("CFGGuider", model=model, positive=chain(_o(pos)), negative=chain(_o(negz)),
+                       cfg=_num(params, "cfg", d["cfg"]))
     else:
         negn = g.add("CLIPTextEncode", clip=_o(clip), text="")
         guider = g.add("CFGGuider", model=model, positive=_o(pos), negative=_o(negn), cfg=_num(params, "cfg", d["cfg"]))
-    lat = g.add("EmptyFlux2LatentImage", width=w, height=h, batch_size=1)
+    lat = g.add("EmptyFlux2LatentImage", width=size[0], height=size[1], batch_size=1)
     s = g.add("SamplerCustomAdvanced", noise=_o(g.add("RandomNoise", noise_seed=seed)), guider=_o(guider),
               sampler=_o(g.add("KSamplerSelect", sampler_name="euler")),
-              sigmas=_o(g.add("Flux2Scheduler", steps=steps, width=w, height=h)), latent_image=_o(lat))
+              sigmas=_o(g.add("Flux2Scheduler", steps=steps, width=size[0], height=size[1])), latent_image=_o(lat))
     _save_image(g, _o(g.add("VAEDecode", samples=_o(s), vae=_o(vae))), _prefix(model_id, mode_id))
     return g.nodes
 
@@ -861,14 +1131,41 @@ def _qwen_image(mode_id, params, files, ctx: _Ctx):
             steps = d["steps_turbo"]
         if params.get("cfg") in (None, ""):
             cfg = 1.0
+    if mode_id == "control":
+        # шаблон image_qwen_image_union_control_lora: Union LoRA + карта → VAEEncode → ReferenceLatent (pos/neg)
+        model = _o(g.add("LoraLoaderModelOnly", model=model, lora_name=ctx.name("qwen_image_union_lora"),
+                         strength_model=_strength(params, 1.0)))
     model = _apply_loras(g, model, params.get("loras"))
     model = _o(g.add("ModelSamplingAuraFlow", model=model, shift=3.1))
     clip = g.add("CLIPLoader", clip_name=te, type="qwen_image", device="default")
     vae = g.add("VAELoader", vae_name=vae_n)
     pos = g.add("CLIPTextEncode", clip=_o(clip), text=prompt)
     negn = g.add("CLIPTextEncode", clip=_o(clip), text=neg)
-    lat = g.add("EmptySD3LatentImage", width=w, height=h, batch_size=1)
-    ks = g.add("KSampler", model=model, positive=_o(pos), negative=_o(negn), latent_image=_o(lat), seed=seed,
+    p_ref, n_ref = _o(pos), _o(negn)
+    if mode_id == "control":
+        name = (files or {}).get("control_image")
+        if not name:
+            raise WorkflowError("Загрузите фото-пример (или готовую карту позы/глубины/контуров)")
+        src = _o(g.add("LoadImage", image=name))
+        if (params.get("ref_size") or "ref") == "ref":
+            base = _o(g.add("ImageScaleToTotalPixels", image=src, upscale_method="lanczos", megapixels=1.0,
+                            resolution_steps=1))
+            gs = g.add("GetImageSize", image=base)
+            tw, th = _o(gs, 0), _o(gs, 1)
+        else:
+            base = _o(g.add("ImageScale", image=src, upscale_method="lanczos", width=w, height=h, crop="center"))
+            tw, th = w, h
+        kind = _preproc_kind(params)
+        cmap = _preprocess(g, base, kind, ctx, params, False, CANNY[mid])
+        if kind in ("pose", "depth"):  # карта другого размера — приводим к размеру результата
+            cmap = _o(g.add("ImageScale", image=cmap, upscale_method="lanczos", width=tw, height=th, crop="disabled"))
+        enc = _o(g.add("VAEEncode", pixels=cmap, vae=_o(vae)))
+        p_ref = _o(g.add("ReferenceLatent", conditioning=p_ref, latent=enc))
+        n_ref = _o(g.add("ReferenceLatent", conditioning=n_ref, latent=enc))
+        lat = enc
+    else:
+        lat = _o(g.add("EmptySD3LatentImage", width=w, height=h, batch_size=1))
+    ks = g.add("KSampler", model=model, positive=p_ref, negative=n_ref, latent_image=lat, seed=seed,
                steps=steps, cfg=cfg, sampler_name="euler", scheduler="simple", denoise=1.0)
     _save_image(g, _o(g.add("VAEDecode", samples=_o(ks), vae=_o(vae))), _prefix(mid, mode_id))
     return g.nodes
@@ -956,7 +1253,8 @@ def required_files(model_id: str, mode_id: str, params: dict | None = None,
     files_all = load_catalog().get("files", {})
     inst = dict(installed_files or {})
     fake: dict[str, str] = {}
-    dummy = {"start_image": "a.png", "end_image": "b.png", "control_image": "c.png", "ref_image": "r.png"}
+    dummy = {"start_image": "a.png", "end_image": "b.png", "control_image": "c.png", "ref_image": "r.png",
+             "ref_image_1": "r1.png"}
     prompt = None
     for _ in range(64):
         try:

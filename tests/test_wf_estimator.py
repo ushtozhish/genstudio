@@ -81,7 +81,7 @@ def test_catalog_integrity():
                 assert f in files
     for fid, f in files.items():
         assert f["dir"] in ("diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "clip_vision",
-                            "latent_upscale_models", "model_patches"), fid
+                            "latent_upscale_models", "model_patches", "geometry_estimation"), fid
         assert f["filename"].endswith(".safetensors")
         assert f["url"] is None and f.get("repo_url") or f["url"].startswith("https://huggingface.co/")
     assert [m["id"] for m in cat["models"] if m.get("default_selected")] == ["wan22_ti2v_5b"]
@@ -214,3 +214,34 @@ if __name__ == "__main__":
             n += 1
             print("OK", name)
     print(n, "tests passed")
+
+
+def test_reference_modes_and_cost():
+    cat = W.load_catalog()
+    inst = {k: v["filename"] for k, v in cat["files"].items()}
+    for mid, mode, mx in (("flux2_dev", "ref", 6), ("flux2_klein_4b", "ref", 4), ("flux2_klein_9b", "ref", 4),
+                          ("krea2_turbo", "ref", 3)):
+        md = [m for m in W.list_modes(mid) if m["id"] == mode][0]
+        assert md["reference"]["kind"] == "images" and md["reference"]["max"] == mx
+        files = {f"ref_image_{i}": "x.png" for i in range(1, mx + 1)}
+        p = W.build_prompt(mid, mode, {"prompt": "x"}, files, inst)
+        loads = [n for n in p.values() if n["class_type"] == "LoadImage"]
+        assert len(loads) == mx
+    for mid, mode in (("qwen_image", "control"), ("ltx23", "control"), ("wan22_ti2v_5b", "depth")):
+        md = [m for m in W.list_modes(mid) if m["id"] == mode][0]
+        pre = [o for o in md["options"] if o["id"] == "control_preprocess"][0]
+        assert {c[0] for c in pre["choices"]} == {"pose", "depth", "canny", "none"}
+        need = W.required_files(mid, mode, {"control_preprocess": "pose"})
+        assert "sdpose_wholebody_fp16" in need
+        assert "da3_mono_large" in W.required_files(mid, mode, {"control_preprocess": "depth"})
+    base = E.estimate("flux2_klein_4b", "t2i", 1024, 1024, 1, 4, dict(HW_4090, warm=True), {})
+    r1 = E.estimate("flux2_klein_4b", "ref", 1024, 1024, 1, 4, dict(HW_4090, warm=True), {}, n_refs=1)
+    r4 = E.estimate("flux2_klein_4b", "ref", 1024, 1024, 1, 4, dict(HW_4090, warm=True), {}, n_refs=4)
+    assert base["seconds"] < r1["seconds"] < r4["seconds"]
+    v = E.estimate("wan22_ti2v_5b", "depth", 832, 480, 49, 20, dict(HW_4090, warm=True), {})
+    vp = E.estimate("wan22_ti2v_5b", "depth", 832, 480, 49, 20, dict(HW_4090, warm=True), {}, preprocess="pose")
+    vi = E.estimate("wan22_ti2v_5b", "depth", 832, 480, 49, 20, dict(HW_4090, warm=True), {}, preprocess="pose",
+                    control_is_image=True)
+    assert v["seconds"] < vi["seconds"] < vp["seconds"]
+    lc = E.estimate("ltx23", "control", 896, 512, 49, 8, dict(HW_4090, warm=True), {})
+    assert lc["breakdown"]["ref_tokens"] > 0

@@ -245,6 +245,30 @@ def test_full_flow(env):
             assert st == 200 and vr["ok"] is True, vr
             va = await c.api("/api/validate_all")
             assert va["summary"]["total"] >= 3
+            assert any((x.get("input") or "").endswith("control_preprocess=pose") for x in va["results"]), \
+                "validate_all должен проверять варианты обработки примера"
+
+            # --- «Пример / референс»: инструменты и предпросмотр карты ---
+            dm = modes["depth"]
+            assert dm["reference"]["kind"] == "control" and dm["reference"]["preview"]
+            pre = next(o for o in dm["options"] if o["id"] == "control_preprocess")
+            assert pre["group"] == "ref" and {c_[0] for c_ in pre["choices"]} == {"pose", "depth", "canny", "none"}
+            assert set(pre["choice_missing"]) == {"pose", "depth"} and pre["choice_missing"]["pose"]["mb"] > 1000
+            st, r = await c.post("/api/preprocess", {"kind": "pose", "files": {"control_image": up["token"]}})
+            assert st == 500 and "sdpose" in r["error"].lower(), r   # инструмент не скачан
+            pv = await c.api("/api/preprocess", {"kind": "canny", "model_id": "wan22_ti2v_5b", "seconds": 1,
+                                                 "files": {"control_image": up["token"]}})
+            assert pv["kind"] == "image" and pv["token"].startswith("map_")
+            async with c.http.get(c.base + pv["url"]) as r:
+                assert r.status == 200
+            pp = c.fake.prompts[-1]
+            assert any(n["class_type"] == "Canny" for n in pp.values())
+            assert not any(n["class_type"] in ("KSampler", "UNETLoader") for n in pp.values())
+            est_ref = await c.api("/api/estimate", {"model_id": "wan22_ti2v_5b", "mode_id": "depth", "width": 832,
+                                                    "height": 480, "seconds": 2, "steps": 20, "preprocess": "pose"})
+            est_no = await c.api("/api/estimate", {"model_id": "wan22_ti2v_5b", "mode_id": "depth", "width": 832,
+                                                   "height": 480, "seconds": 2, "steps": 20})
+            assert est_ref["current"]["seconds"] > est_no["current"]["seconds"]
 
             # --- удаление: подключённые чужие файлы только отключаются ---
             r = await c.api("/api/models/delete", {"model_id": "wan22_ti2v_5b", "variant_id": v["id"]})

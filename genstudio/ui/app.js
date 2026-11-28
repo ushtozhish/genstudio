@@ -316,7 +316,8 @@ function modeInputs(mode) {
   for (const it of (mode && mode.inputs) || []) {
     const p = parseInput(it);
     if (!p.id || p.id === "prompt" || p.id === "negative") continue;
-    const info = ROLE_INFO[p.id] || { title: p.obj.title || p.id, hint: "", accept: p.id.includes("video") ? "media" : "image" };
+    const rn = /^ref_image_(\d+)$/.exec(p.id);
+    const info = ROLE_INFO[p.id] || (rn ? { title: "Пример " + rn[1], hint: "картинка", accept: "image" } : null) || { title: p.obj.title || p.id, hint: "", accept: p.id.includes("video") ? "media" : "image" };
     const hasVid = p.alts.some((a) => a.includes("video")), hasImg = p.alts.some((a) => a.includes("image"));
     const accept = p.alts.length > 1 ? (hasVid && hasImg ? "media" : hasVid ? "video" : "image") : (p.obj.accept || info.accept);
     res.push({ id: p.id, alts: p.alts, title: p.obj.title || info.title, hint: p.alts.length > 1 && hasVid && hasImg ? "видео или одна картинка" + (p.optional ? ", необязательно" : "") : (p.optional && !info.optional ? (info.hint ? info.hint + ", " : "") + "необязательно" : info.hint),
@@ -398,10 +399,11 @@ function onModeChange(applyDefaults) {
       if (mf.length) await api("/api/downloads/add", { file_ids: mf });
       for (const x of mm) { const c = (await api("/api/catalog")).models.find((y) => y.id === x.id); if (c) await api("/api/models/download", { model_id: x.id, variant_id: c.selected_variant }); }
       toast("Добавлено в загрузки", "ok");
-    } }, "Скачать"));
+    } }, mode.missing_mb ? `Скачать (${fmtMB(mode.missing_mb)})` : "Скачать"));
     setVisible(miss, true);
   } else setVisible(miss, false);
   renderDrops(mode);
+  renderRef(mode);
   setVisible($("#durWrap"), !!mode.is_video);
   const photoOk = mode.is_video && !modeInputs(mode).some((i) => i.id === "end_image");
   setVisible($('#durChips [data-dur="photo"]'), photoOk);
@@ -497,9 +499,11 @@ function copyText(t) {
 }
 
 // ---------- входные файлы ----------
+function refRoles(mode) { return new Set((mode && mode.reference && mode.reference.roles) || []); }
 function renderDrops(mode) {
   const box = $("#drops"); box.innerHTML = "";
-  const inputs = modeInputs(mode);
+  const rr = refRoles(mode);
+  const inputs = modeInputs(mode).filter((i) => !i.alts.some((a) => rr.has(a)));
   setVisible($("#inputsWrap"), inputs.length > 0);
   for (const inp of inputs) {
     const key = inp.id;
@@ -544,10 +548,192 @@ function renderDrops(mode) {
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 
+// ---------- «Пример / референс» ----------
+function fmtMB(mb) { return mb >= 1000 ? (mb / 1000).toFixed(mb >= 10000 ? 0 : 1).replace(".", ",") + " ГБ" : Math.round(mb) + " МБ"; }
+function refOpt(mode, id) { return (mode.options || []).find((o) => o.id === id && o.group === "ref"); }
+function refChoice(mode) {
+  const o = refOpt(mode, "control_preprocess"); if (!o) return null;
+  if (F.opts[o.id] === undefined) F.opts[o.id] = o.default;
+  return F.opts[o.id];
+}
+function refToolMissing(mode) {
+  const o = refOpt(mode, "control_preprocess"); if (!o) return null;
+  return (o.choice_missing || {})[refChoice(mode)] || null;
+}
+function refEstimateOpts(mode) {
+  const ref = mode && mode.reference; if (!ref) return {};
+  if (ref.kind === "images") return { n_refs: ref.roles.filter((r) => F.files[r]).length || 1 };
+  return { preprocess: refChoice(mode) || "none", control_is_image: !!F.files.control_image && !F.files.control_video };
+}
+function refSourceRole(mode) { return (mode.reference.roles || []).find((r) => F.files[r]) || null; }
+async function uploadFile(file) {
+  const fd = new FormData(); fd.append("file", file, file.name);
+  const r = await api("/api/upload", fd);
+  F.filesMeta[r.token] = { name: r.name, kind: r.kind };
+  return r;
+}
+function mediaThumb(tok) {
+  const meta = F.filesMeta[tok] || {};
+  const url = "/api/input/" + encodeURIComponent(tok);
+  return meta.kind === "video" ? h("video", { src: url + "#t=0.1", muted: true, preload: "metadata", controls: true }) : h("img", { src: url, alt: "" });
+}
+function dropZone(opts) {
+  // opts: {title, hint, accept: image|video|media, multiple, onFiles(files)}
+  const fileIn = h("input", { type: "file", class: "hidden", multiple: opts.multiple ? true : undefined,
+    accept: opts.accept === "image" ? "image/*" : opts.accept === "video" ? "video/*" : "image/*,video/*" });
+  const d = h("div", { class: "drop" + (opts.required ? " req" : ""), tabindex: "0", role: "button", title: "Перетащите файл или нажмите для выбора" },
+    h("div", { class: "dl" }, opts.title), h("div", { class: "dh" }, (opts.hint || "") + " — перетащите сюда или нажмите"), fileIn);
+  const take = async (list) => {
+    const files = [...(list || [])];
+    if (!files.length) return;
+    for (const f of files) {
+      const isVideo = f.type.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i.test(f.name);
+      if (opts.accept === "image" && isVideo) { toast("Сюда нужна картинка", "err"); return; }
+      if (opts.accept === "video" && !isVideo) { toast("Сюда нужно видео", "err"); return; }
+    }
+    d.classList.add("over");
+    try { await opts.onFiles(files); } finally { d.classList.remove("over"); }
+  };
+  d.addEventListener("click", (e) => { if (e.target !== fileIn) fileIn.click(); });
+  d.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
+  fileIn.onchange = () => take(fileIn.files);
+  d.addEventListener("dragover", (e) => { e.preventDefault(); d.classList.add("over"); });
+  d.addEventListener("dragleave", () => d.classList.remove("over"));
+  d.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); d.classList.remove("over"); take(e.dataTransfer.files); });
+  return d;
+}
+function renderRef(mode) {
+  const wrap = $("#refWrap");
+  const ref = mode && mode.reference;
+  setVisible(wrap, !!ref);
+  if (!ref) return;
+  $("#refTitle").textContent = ref.title || "Пример / референс";
+  $("#refHint").textContent = ref.hint || "";
+  const grid = $("#refGrid"); grid.innerHTML = "";
+  const rerender = () => { renderRef(mode); estimate(); saveUi(); updateGenButton(); };
+  // --- что взять из примера (поза / глубина / контуры / как есть)
+  const pre = refOpt(mode, "control_preprocess");
+  const roles = $("#refRoles"); roles.innerHTML = "";
+  setVisible(roles, !!pre);
+  const choice = refChoice(mode);
+  if (pre) {
+    for (const [v, t] of pre.choices || []) {
+      const miss = (pre.choice_missing || {})[v];
+      roles.append(h("button", { type: "button", role: "radio", "aria-checked": v === choice ? "true" : "false", class: v === choice ? "on" : "",
+        title: (pre.hints || {})[v] || "", onclick: () => { F.opts[pre.id] = v; S.refMap = null; rerender(); } },
+        t, miss ? h("span", { class: "seg-sub" }, " · нужно скачать") : null));
+    }
+    const hint = $("#refRoleHint"); hint.textContent = (pre.hints || {})[choice] || ""; setVisible(hint, !!hint.textContent);
+  } else setVisible($("#refRoleHint"), false);
+  // --- недостающий инструмент: скачать прямо здесь
+  const tool = $("#refTool"); tool.innerHTML = "";
+  const tm = pre ? (pre.choice_missing || {})[choice] : null;
+  if (tm) {
+    const queued = (S.refQueued || {})[tm.files.join(",")];
+    tool.append(h("span", {}, `Для «${(pre.choices.find((c) => c[0] === choice) || [])[1] || choice}» нужен инструмент: ${tm.titles.join(", ")}. Скачивается один раз и подходит для всех моделей. `),
+      h("button", { type: "button", class: "btn small primary", disabled: queued ? true : undefined, onclick: async (e) => {
+        await api("/api/downloads/add", { file_ids: tm.files });
+        S.refQueued = { ...(S.refQueued || {}), [tm.files.join(",")]: true };
+        e.target.disabled = true; e.target.textContent = "В загрузках…";
+        toast("Инструмент добавлен в загрузки", "ok");
+      } }, queued ? "В загрузках…" : `Скачать (${fmtMB(tm.mb)})`));
+  }
+  setVisible(tool, !!tm);
+  // --- файлы
+  if (ref.kind === "images") {
+    const filled = ref.roles.map((r) => F.files[r]).filter(Boolean);
+    // уплотняем: примеры всегда идут подряд с 1
+    ref.roles.forEach((r, i) => { if (filled[i]) F.files[r] = filled[i]; else delete F.files[r]; });
+    filled.forEach((tok, i) => {
+      const meta = F.filesMeta[tok] || {};
+      grid.append(h("div", { class: "drop has ref-item" }, mediaThumb(tok),
+        h("div", { class: "cap" }, h("span", {}, h("b", {}, `Пример ${i + 1}`), meta.name ? " · " + meta.name : ""),
+          h("button", { type: "button", class: "btn small", onclick: () => { delete F.files[ref.roles[i]]; const rest = filled.filter((_, j) => j !== i); ref.roles.forEach((r, k) => { if (rest[k]) F.files[r] = rest[k]; else delete F.files[r]; }); rerender(); } }, "Убрать"))));
+    });
+    if (filled.length < ref.max) {
+      grid.append(dropZone({ title: filled.length ? "Добавить пример" : "Пример", required: !filled.length, multiple: ref.max - filled.length > 1, accept: "image",
+        hint: ref.max > 1 ? `картинки, ещё до ${ref.max - filled.length}` : "картинка",
+        onFiles: async (files) => {
+          const free = ref.roles.filter((r) => !F.files[r]);
+          if (files.length > free.length) toast(`Можно добавить ещё ${free.length} — остальные пропущены`, "err");
+          for (let i = 0; i < Math.min(files.length, free.length); i++) { const r = await uploadFile(files[i]); F.files[free[i]] = r.token; }
+          rerender();
+        } }));
+    }
+    if (ref.max > 1) grid.append(h("div", { class: "muted small ref-note" }, "В промпте можно ссылаться на примеры по номеру: «человек с примера 1 в куртке с примера 2»."));
+  } else {
+    const role = refSourceRole(mode);
+    const tok = role && F.files[role];
+    if (tok) {
+      const meta = F.filesMeta[tok] || {};
+      grid.append(h("div", { class: "drop has ref-item" }, mediaThumb(tok),
+        h("div", { class: "cap" }, h("span", {}, h("b", {}, choice === "none" ? "Карта" : "Пример"), meta.name ? " · " + meta.name : ""),
+          h("button", { type: "button", class: "btn small", onclick: () => { ref.roles.forEach((r) => delete F.files[r]); S.refMap = null; rerender(); } }, "Убрать"))));
+    } else {
+      grid.append(dropZone({ title: choice === "none" ? "Готовая карта" : "Фото или видео-пример", required: true, accept: ref.accept || "media",
+        hint: ref.accept === "image" ? "картинка" : "видео или одна картинка",
+        onFiles: async (files) => {
+          const r = await uploadFile(files[0]);
+          ref.roles.forEach((x) => delete F.files[x]);
+          const want = r.kind === "video" ? "control_video" : "control_image";
+          F.files[ref.roles.includes(want) ? want : ref.roles[0]] = r.token;
+          S.refMap = null; rerender();
+        } }));
+    }
+  }
+  // --- сила и размер
+  const ob = $("#refOpts"); ob.innerHTML = "";
+  for (const o of (mode.options || []).filter((x) => x.group === "ref" && x.id !== "control_preprocess")) {
+    if (F.opts[o.id] === undefined) F.opts[o.id] = o.default;
+    if (o.type === "range") {
+      const num = h("input", { type: "number", min: o.min, max: o.max, step: o.step, value: F.opts[o.id], "aria-label": o.title });
+      const rng = h("input", { type: "range", min: o.min, max: o.max, step: o.step, value: F.opts[o.id], "aria-label": o.title });
+      const sync = (v) => { const x = Math.min(o.max, Math.max(o.min, Math.round(+v * 100) / 100)); F.opts[o.id] = x; num.value = x; rng.value = x; saveUi(); };
+      num.oninput = () => sync(num.value); rng.oninput = () => sync(rng.value);
+      ob.append(h("div", { class: "ref-opt sl" }, h("span", { class: "muted" }, o.title), rng, num));
+    } else if (o.type === "choice") {
+      const sel = h("select", { "aria-label": o.title }, (o.choices || []).map(([v, t]) => h("option", { value: v }, t)));
+      sel.value = F.opts[o.id];
+      sel.onchange = () => { F.opts[o.id] = sel.value; saveUi(); renderRef(mode); };
+      ob.append(h("div", { class: "ref-opt" }, h("span", { class: "muted" }, o.title), sel));
+      if (o.id === "ref_size" && F.opts[o.id] === "ref") ob.append(h("div", { class: "muted small" }, "Размер берётся с первого примера (около 1 Мп); поле «Разрешение» ниже не используется."));
+    }
+  }
+  // --- предпросмотр карты
+  const canPreview = !!(ref.preview && pre && choice && choice !== "none");
+  setVisible($("#refPreviewRow"), canPreview);
+  const pb = $("#btnPreviewMap");
+  const src = refSourceRole(mode);
+  pb.disabled = !(canPreview && src && !tm) || !!S.refBusy;
+  pb.title = !src ? "Сначала загрузите фото или видео-пример" : tm ? "Сначала скачайте инструмент" : "Сделать только карту, без генерации";
+  $("#refPreviewStatus").textContent = S.refBusy ? "Делаю карту…" : !src ? "Загрузите пример, чтобы увидеть карту" : "";
+  const mapBox = $("#refMap"); mapBox.innerHTML = "";
+  const m = S.refMap;
+  const fresh = m && src && m.src === F.files[src] && m.kind === choice;
+  if (fresh) {
+    mapBox.append(h("div", { class: "drop has ref-item" }, mediaThumb(m.token),
+      h("div", { class: "cap" }, h("span", {}, h("b", {}, "Карта: "), (pre.choices.find((c) => c[0] === choice) || [])[1] || ""),
+        h("button", { type: "button", class: "btn small", title: "Подставить карту вместо примера — при генерации обработка не повторяется",
+          onclick: () => { const r = m.kind_out === "video" ? "control_video" : "control_image"; ref.roles.forEach((x) => delete F.files[x]); F.files[ref.roles.includes(r) ? r : ref.roles[0]] = m.token; F.opts[pre.id] = "none"; S.refMap = null; rerender(); toast("Карта подставлена как готовая («Как есть»)", "ok"); } },
+          "Использовать эту карту"))));
+  }
+  setVisible(mapBox, !!fresh);
+  pb.onclick = async () => {
+    const r0 = refSourceRole(mode); if (!r0) return;
+    S.refBusy = true; renderRef(mode);
+    try {
+      const res = await api("/api/preprocess", { kind: choice, model_id: F.model, seconds: mode.is_video ? F.seconds : 0,
+        files: { [r0]: F.files[r0] } });
+      F.filesMeta[res.token] = { name: res.name, kind: res.kind };
+      S.refMap = { token: res.token, kind: choice, kind_out: res.kind, src: F.files[r0] };
+    } catch (e) { /* toast уже показан */ } finally { S.refBusy = false; if (curMode() === mode) renderRef(mode); }
+  };
+}
+
 // ---------- опции режима ----------
 function renderOptions(mode) {
   const box = $("#optsWrap"); box.innerHTML = "";
-  const opts = mode.options || [];
+  const opts = (mode.options || []).filter((o) => o.group !== "ref");
   setVisible(box, opts.length > 0);
   if (mode.notes) { box.append(h("div", { class: "muted small" }, mode.notes)); setVisible(box, true); }
   for (const o of opts) {
@@ -613,7 +799,7 @@ const estimate = debounce(async () => {
   let r;
   try {
     r = await api("/api/estimate", { model_id: F.model, mode_id: F.mode, width: F.width, height: F.height,
-      seconds: F.seconds, photo: F.photo || !mode.is_video, steps: F.steps, image_only: !mode.is_video }, { quiet: true });
+      seconds: F.seconds, photo: F.photo || !mode.is_video, steps: F.steps, image_only: !mode.is_video, ...refEstimateOpts(mode) }, { quiet: true });
   } catch (e) { $("#fcLine").textContent = "Прогноз недоступен: " + e.message; return; }
   if (seq !== estSeq) return;
   S.est = r;
@@ -642,8 +828,9 @@ function updateGenButton() {
   const blocked = S.est && S.est.blocked;
   const mode = curMode();
   const modeMissing = mode && ((mode.missing_files || []).length || (mode.missing_models || []).length);
-  btn.disabled = !!(busy || blocked || modeMissing || !mode);
-  btn.title = blocked ? S.est.blocked : modeMissing ? "Сначала скачайте файлы для этого режима" : "";
+  const toolMissing = mode && refToolMissing(mode);
+  btn.disabled = !!(busy || blocked || modeMissing || toolMissing || !mode);
+  btn.title = blocked ? S.est.blocked : modeMissing ? "Сначала скачайте файлы для этого режима" : toolMissing ? "Сначала скачайте инструмент для выбранной обработки примера" : "";
   setVisible(btn, !busy); setVisible($("#btnStop"), !!busy);
 }
 

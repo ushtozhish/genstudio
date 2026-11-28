@@ -45,6 +45,12 @@ Windows-приложение (x64, NVIDIA) для локальной генер�
      (видео или одна картинка, растянутая на всю длину) + необязательный референсный кадр ref_image);
    - Первый + последний кадр (Wan 2.2 Fun Inpaint 5B, WanFunInpaintToVideo).
    Для остальных моделей каталога — их основные режимы (т2и / т2в / и2в, где модель умеет).
+   «Пример / референс» (только нативные узлы ComfyUI по официальным шаблонам): режим `ref` «По примеру» —
+   FLUX.2 dev (до 6 картинок, ReferenceLatent), FLUX.2 klein 4B/9B (до 4, image edit), Krea 2 Turbo (стиль, Style
+   Reference LoRA, до 3); режим `control` «Поза / глубина / контуры из примера» — Qwen-Image (Union Control LoRA),
+   LTX-2.3 (IC-LoRA Union Control); Wan 2.2 5B `depth` — то же для видео. Обработка примера `control_preprocess`:
+   pose (SDPose), depth (Depth Anything 3), canny, none (уже карта). Инструменты SDPose/DA3 — общие extras каталога.
+   `POST /api/preprocess {kind, files, model_id, seconds}` — «Показать карту» (только обработка, результат в inputs).
 7. Прогноз времени (под каждым набором параметров, обновляется на лету): «≈ X мин на это видео», плюс табличка
    для 480p: фото, 1 с, 2 с, 3 с, 5 с. Основа: (а) априорная оценка по железу (таблица производительности GPU),
    (б) калибровка — кнопка «Замерить скорость» (короткий прогон 480p, 2 точки длины, 2 шага) и (в) автоуточнение
@@ -73,6 +79,8 @@ build_prompt(model_id, mode_id, params: dict, files: dict, installed_files: dict
     # installed_files: {catalog_file_id: "<имя файла как его видит ComfyUI>"}
     # returns ComfyUI API prompt dict (для POST /prompt), выходной узел SaveVideo/SaveImage с filename_prefix "GenStudio/..."
 frames_for(model_id, seconds) -> int   # с учётом fps модели и шага длины (4n+1 и т.п.)
+build_preprocess(kind, files, params, installed_files) -> dict   # граф «только карта» (pose|depth|canny)
+# mode["reference"] = {kind: images|control, roles, max, preview, ...}; опции с "group": "ref" рисуются в блоке примера
 ```
 `estimator.py`: `estimate(model_id, mode_id, width, height, frames, steps, hw: dict, calib: dict) -> {"seconds": float, "source": "estimate"|"calibrated", "fits": "ok"|"offload"|"no"}`
 и `update_calibration(calib, model_id, width, height, frames, steps, measured: dict) -> calib`.

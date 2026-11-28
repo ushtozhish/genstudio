@@ -405,8 +405,10 @@ def _machine_factor(calib: dict | None) -> float | None:
     return ks[len(ks) // 2]
 
 
-def _stage_list(model_id: str, steps: int):
+def _stage_list(model_id: str, steps: int, mode_id: str | None = None):
     A = ANCHORS[model_id]
+    if mode_id == "control" and model_id.startswith("ltx"):   # IC-LoRA: один проход в полном разрешении
+        return [(1.0, max(1, int(steps)))]
     if A.get("stages"):
         return A["stages"]
     return [(1.0, max(1, int(steps)))]
@@ -424,8 +426,36 @@ def _passes(model_id: str, cfg) -> int:
         return A["passes"]
 
 
+# Обработка примера (секунд на кадр на Spark-классе, rel=1) и размер модели-инструмента (ГБ)
+PREPROC_COST = {"pose": (0.15, 1.79), "depth": (0.08, 1.24), "canny": (0.004, 0.0)}
+
+
+def ref_tokens(model_id: str, mode_id: str, width: int, height: int, frames: int, n_refs: int = 0) -> float:
+    """Сколько латентных токенов добавляют примеры (они участвуют в attention на каждом шаге).
+    ref (FLUX.2 / klein / Krea 2): каждый пример ≈ 1 Мп; control у Qwen-Image — карта того же размера
+    (ReferenceLatent); LTX-2.3 IC-LoRA — направляющая в половинном разрешении на всю длину; Wan Fun Control —
+    карта идёт каналами, токенов не добавляет."""
+    if mode_id == "ref":
+        return max(1, int(n_refs or 1)) * tokens(model_id, 1024, 1024, 1)
+    if mode_id == "control" and model_id == "qwen_image":
+        return tokens(model_id, width, height, 1)
+    if mode_id == "control" and model_id.startswith("ltx"):
+        return 0.25 * tokens(model_id, width, height, frames)
+    return 0.0
+
+
+def preprocess_seconds(kind: str, frames: int, g: dict, disk_gbps: float = 1.0, warm: bool = False) -> float:
+    if kind not in PREPROC_COST:
+        return 0.0
+    per, size = PREPROC_COST[kind]
+    rel = max(float(g.get("rel") or 0.05), 0.02)
+    load = 0.0 if warm else size / max(disk_gbps, 0.1)
+    return load + max(1, int(frames)) * per / rel + (2.0 if kind != "canny" else 0.0)
+
+
 def estimate(model_id: str, mode_id: str, width: int, height: int, frames: int, steps: int, hw: dict,
              calib: dict | None = None, variant_id: str | None = None, cfg: float | None = None,
+             n_refs: int = 0, preprocess: str | None = None, control_is_image: bool = False,
              **_ignored) -> dict:
     if model_id not in ANCHORS:
         return {"seconds": None, "source": "estimate", "fits": "no",
@@ -442,7 +472,8 @@ def estimate(model_id: str, mode_id: str, width: int, height: int, frames: int, 
     variant = _choose_variant(model, g, variant_id)
     main_gb, total_gb, prec = _variant_sizes(model, variant)
     n_full = tokens(model_id, width, height, frames)
-    act_gb = n_full * A["act_kb"] / 1e6 * (1.0 if frames > 1 else 0.6)
+    n_ref = ref_tokens(model_id, mode_id, width, height, frames, n_refs)
+    act_gb = (n_full + n_ref) * A["act_kb"] / 1e6 * (1.0 if frames > 1 else 0.6)
     fits, fit_reason, off_gb, reload = _fit(main_gb, total_gb, act_gb, g, A.get("two_models", False))
     if fit_reason:
         reasons.append(fit_reason)
@@ -471,12 +502,14 @@ def estimate(model_id: str, mode_id: str, width: int, height: int, frames: int, 
             k = mf
         a_eff, b_eff, d_eff = a / speed * k, b / speed * k, d / max(speed, 1e-6) * k
     sampling = 0.0
-    for sc, st in _stage_list(model_id, steps):
-        n = tokens(model_id, width, height, frames, sc)
+    for sc, st in _stage_list(model_id, steps, mode_id):
+        n = tokens(model_id, width, height, frames, sc) + n_ref
         sampling += st * passes * (a_eff * n + b_eff * n * n)
+    if mode_id == "depth" and model_id == "wan22_ti2v_5b":
+        sampling *= 1.05                     # карта управления — лишние входные каналы
     # подкачка весов из ОЗУ: каждый шаг (оба прохода CFG идут одним батчем)
     pcie = float(hw.get("pcie_gbps") or (8.0 if g.get("laptop") else 12.0))
-    n_steps_total = sum(st for _sc, st in _stage_list(model_id, steps))
+    n_steps_total = sum(st for _sc, st in _stage_list(model_id, steps, mode_id))
     offload_s = 0.0 if source == "calibrated" else n_steps_total * off_gb / pcie * (1.0 if passes == 1 else 1.15)
     # две модели Wan 14B (high/low): смена модели на середине
     swap_s = 0.0
@@ -488,7 +521,13 @@ def estimate(model_id: str, mode_id: str, width: int, height: int, frames: int, 
     load = 0.0 if hw.get("warm") else total_gb / disk
     if reload and hw.get("warm"):
         load = total_gb / disk
-    total = load + text + sampling + offload_s + swap_s + decode
+    pre_s = 0.0
+    if preprocess and preprocess != "none":
+        pre_frames = 1 if (control_is_image or frames <= 1) else frames
+        pre_s = preprocess_seconds(preprocess, pre_frames, g, float(hw.get("disk_gbps") or 1.0), bool(hw.get("warm")))
+    if mode_id == "ref":
+        decode += 0.15 * max(1, int(n_refs or 1)) / max(g["rel"], 0.05)   # VAEEncode примеров
+    total = load + text + sampling + offload_s + swap_s + decode + pre_s
     if g["vendor"] == "cpu" and frames > 1 and total > 2 * 3600:
         fits = "no"
         reasons.append(f"на процессоре это видео займёт ≈{total / 3600:.0f} ч")
@@ -501,7 +540,8 @@ def estimate(model_id: str, mode_id: str, width: int, height: int, frames: int, 
             "variant": (variant or {}).get("id"),
             "breakdown": {"load_s": round(load, 1), "text_s": round(text, 1), "sampling_s": round(sampling, 1),
                           "offload_s": round(offload_s + swap_s, 1), "decode_s": round(decode, 1),
-                          "tokens": int(n_full), "weights_gb": round(main_gb, 1), "act_gb": round(act_gb, 2),
+                          "tokens": int(n_full), "ref_tokens": int(n_ref), "preprocess_s": round(pre_s, 1),
+                          "weights_gb": round(main_gb, 1), "act_gb": round(act_gb, 2),
                           "gpu": g["tag"], "rel": g["rel"]}}
 
 

@@ -167,6 +167,16 @@ F("ideogram4_uncond_fp8", "diffusion_models", ID + "ideogram4_unconditional_fp8_
 F("ideogram4_int8", "diffusion_models", ID + "ideogram4_int8_convrot.safetensors", None)
 F("ideogram4_uncond_int8", "diffusion_models", ID + "ideogram4_unconditional_int8_convrot.safetensors", None)
 F("qwen3vl_8b_fp8", "text_encoders", HF + "Comfy-Org/Qwen3-VL/resolve/main/text_encoders/qwen3vl_8b_fp8_scaled.safetensors", 8.0)
+# Референсы / управление (официальные шаблоны ComfyUI; размеры — из описаний шаблонов)
+F("krea2_style_ref_lora", "loras", KR + "loras/krea2_style_reference.safetensors", 0.44)
+F("qwen_image_union_lora", "loras", HF + "Comfy-Org/Qwen-Image-DiffSynth-ControlNets/resolve/main/split_files/loras/"
+  "qwen_image_union_diffsynth_lora.safetensors", 0.9)
+F("ltx23_ic_union_lora", "loras", HF + "Lightricks/LTX-2.3-22b-IC-LoRA-Union-Control/resolve/main/"
+  "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors", 0.62)
+# Инструменты: автоматические карты из обычного фото/видео (общие для всех моделей)
+F("sdpose_wholebody_fp16", "checkpoints", HF + "Comfy-Org/SDPose/resolve/main/checkpoints/sdpose_wholebody_fp16.safetensors", 1.79)
+F("da3_mono_large", "geometry_estimation", HF + "Comfy-Org/Depth-Anything-3/resolve/main/geometry_estimation/"
+  "depth_anything_3_mono_large.safetensors", 1.24)
 # SDXL
 F("sdxl_base", "checkpoints", HF + "stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors", 6.94)
 
@@ -186,6 +196,22 @@ def V(vid, title, fl, min_v, rec_v, precision, vendors=None, arch_ok=None, weigh
     if main:
         v["main_files"] = main                          # тяжёлые файлы диффузионной модели (для оценки VRAM)
     return v
+
+
+# Общие инструменты (карты позы/глубины из обычного фото/видео). Подключаются extras-ами к моделям с режимами
+# управления; файлы общие — скачиваются один раз.
+TOOLS = [
+    {"id": "tool_pose", "title": "Инструмент: поза из фото/видео (SDPose)", "files": ["sdpose_wholebody_fp16"],
+     "enables_options": ["control_preprocess:pose"], "default_selected": False, "shared": True,
+     "group": "Инструменты"},
+    {"id": "tool_depth", "title": "Инструмент: глубина из фото/видео (Depth Anything 3)", "files": ["da3_mono_large"],
+     "enables_options": ["control_preprocess:depth"], "default_selected": False, "shared": True,
+     "group": "Инструменты"},
+]
+
+
+def tools():
+    return [dict(t) for t in TOOLS]
 
 
 NOFILTER = {"filter": "none", "note": "Фильтра цензуры нет: ComfyUI запускает модель локально без модерации. "
@@ -208,7 +234,7 @@ models.append({
          "files": ["wan22_fun_control_5b_bf16"], "enables_modes": ["depth"], "default_selected": True},
         {"id": "fun_inpaint", "title": "Wan 2.2 Fun Inpaint 5B — первый и последний кадр",
          "files": ["wan22_fun_inpaint_5b_bf16"], "enables_modes": ["flf"], "default_selected": True},
-    ],
+    ] + tools(),
     "pros": ["Лучшее соотношение качества и требований: работает на 8 ГБ видеопамяти",
              "Один файл умеет и текст→видео, и кадр→видео; 720p, 24 кадра/с",
              "Самые отлаженные воркфлоу в ComfyUI; лицензия Apache 2.0",
@@ -264,12 +290,15 @@ models.append({
           note="ChrisColeTech/LTX-2.3-uncensored-fp8: скачайте файл со страницы и подключите через импорт."),
     ],
     "pros": ["Видео и синхронный звук за один проход", "Быстрая: 8 + 3 шага в двух проходах с апскейлом латента",
-             "До 4K@50 кадров/с, вертикальный формат, кадр→видео"],
+             "До 4K@50 кадров/с, вертикальный формат, кадр→видео",
+             "Видео по позе/глубине/контурам примера (IC-LoRA Union Control, 624 МБ)"],
     "cons": ["Большая: FP8 — около 29 ГБ плюс энкодер Gemma 3 12B; рекомендуется 16+ ГБ видеопамяти",
              "На видеокартах без BF16 (RTX 20, GTX 16) считается в FP32 — очень медленно",
              "Лицензия LTX-2 Community: платная для компаний с выручкой от $10 млн в год"],
+    "extras": [{"id": "ic_union", "title": "IC-LoRA Union Control — видео по позе/глубине/контурам примера",
+                "files": ["ltx23_ic_union_lora"], "enables_modes": ["control"], "default_selected": False}] + tools(),
     "license": "LTX-2 Community", "default_selected": False,
-    "modes": ["t2v", "i2v"],
+    "modes": ["t2v", "i2v", "control"],
     "censorship": {"filter": "none", "note": "Фильтра нет. Есть сборка сообщества uncensored (ChrisColeTech) и "
                                              "abliterated-LoRA для энкодера Gemma."},
     "supported": True, "compute_dtypes": ["bf16", "fp32"],
@@ -345,10 +374,13 @@ models.append({
         V("int8", "INT8 convrot", ["krea2_turbo_int8", "qwen3vl_4b_fp8", "qwen_image_vae"], 10, 16, "int8", main=["krea2_turbo_int8"]),
     ],
     "pros": ["Сильный фотореализм, близка к GPT Image 2 по стилю", "Turbo: 8 шагов",
-             "Одна из наименее цензурированных открытых моделей"],
+             "Одна из наименее цензурированных открытых моделей",
+             "Стиль по картинке-примеру (Style Reference LoRA, 436 МБ)"],
     "cons": ["Лицензия Krea 2 Community: ограничения для компаний от 50 сотрудников",
              "Экосистема LoRA пока меньше, чем у Flux и SDXL"],
-    "license": "Krea 2 Community", "default_selected": False, "modes": ["t2i"],
+    "extras": [{"id": "style_ref", "title": "Style Reference LoRA — стиль по картинке-примеру",
+                "files": ["krea2_style_ref_lora"], "enables_modes": ["ref"], "default_selected": False}],
+    "license": "Krea 2 Community", "default_selected": False, "modes": ["t2i", "ref"],
     "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
     "links": [HF + "Comfy-Org/Krea-2"], "perf": {"rtx_spark_1024": "≈ 12–17 с (8 шагов)"},
 })
@@ -362,9 +394,9 @@ models.append({
     ],
     "extras": [{"id": "turbo", "title": "Turbo LoRA — 8 шагов", "files": ["flux2_turbo_lora"],
                 "enables_options": ["turbo"], "default_selected": False}],
-    "pros": ["Максимальное качество в семействе FLUX", "Генерация и редактирование, до 10 референсов"],
+    "pros": ["Максимальное качество в семействе FLUX", "Генерация и редактирование, до 10 референсов (в приложении — до 6 примеров)"],
     "cons": ["32B + энкодер Mistral 24B — очень тяжёлая", "Некоммерческая лицензия"],
-    "license": "FLUX Non-Commercial", "default_selected": False, "modes": ["t2i"],
+    "license": "FLUX Non-Commercial", "default_selected": False, "modes": ["t2i", "ref"],
     "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
     "links": [HF + "Comfy-Org/flux2-dev"], "perf": {"rtx_spark_1024": "≈ 45 с (NVFP4) – 2,3 мин (BF16), 28 шагов"},
 })
@@ -374,10 +406,10 @@ models.append({
         V("bf16", "BF16 (дистиллированная, 4 шага)", ["klein4b_bf16", "qwen3_4b", "flux2_vae"], 8, 12, "bf16", main=["klein4b_bf16"]),
         V("fp8", "FP8 (дистиллированная, 4 шага)", ["klein4b_fp8", "qwen3_4b_fp8", "flux2_vae"], 6, 8, "fp8", main=["klein4b_fp8"]),
     ],
-    "pros": ["Около секунды на картинку на современных картах", "Генерация и редактирование в одной модели",
+    "pros": ["Около секунды на картинку на современных картах", "Генерация и редактирование в одной модели: режим «По примеру» — до 4 картинок",
              "Лицензия Apache 2.0", "Работает на 8 ГБ"],
     "cons": ["Качество ниже, чем у больших моделей"],
-    "license": "Apache 2.0", "default_selected": False, "modes": ["t2i"],
+    "license": "Apache 2.0", "default_selected": False, "modes": ["t2i", "ref"],
     "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
     "links": [HF + "Comfy-Org/flux2-klein", HF + "black-forest-labs/FLUX.2-klein-4B"],
     "perf": {"rtx_spark_1024": "≈ 2–4 с (4 шага)"},
@@ -388,9 +420,10 @@ models.append({
         V("fp8", "FP8 (дистиллированная, 4 шага)", ["klein9b_fp8", "qwen3_8b_fp8", "flux2_small_decoder"], 10, 12, "fp8",
           main=["klein9b_fp8"]),
     ],
-    "pros": ["Лучше 4B по композиции", "4 шага — несколько секунд на картинку"],
+    "pros": ["Лучше 4B по композиции", "4 шага — несколько секунд на картинку",
+             "Режим «По примеру»: редактирование и сборка сцены из 4 картинок"],
     "cons": ["Некоммерческая лицензия", "Репозиторий BFL может требовать токен Hugging Face"],
-    "license": "FLUX Non-Commercial", "default_selected": False, "modes": ["t2i"],
+    "license": "FLUX Non-Commercial", "default_selected": False, "modes": ["t2i", "ref"],
     "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
     "links": [HF + "black-forest-labs/FLUX.2-klein-9B"], "perf": {"rtx_spark_1024": "≈ 3–5 с (4 шага)"},
 })
@@ -420,11 +453,15 @@ models.append({
           main=["qwen_image_bf16"]),
     ],
     "extras": [{"id": "lightning", "title": "Lightning LoRA — 8 шагов", "files": ["qwen_image_lightning8"],
-                "enables_options": ["lightning"], "default_selected": True}],
-    "pros": ["Лучший рендер текста на картинках, в том числе многоязычный", "Лицензия Apache 2.0"],
+                "enables_options": ["lightning"], "default_selected": True},
+               {"id": "union_control", "title": "Union Control LoRA — картинка по позе/глубине/контурам примера",
+                "files": ["qwen_image_union_lora"], "enables_modes": ["control"], "default_selected": False}]
+              + tools(),
+    "pros": ["Лучший рендер текста на картинках, в том числе многоязычный", "Лицензия Apache 2.0",
+             "Поза / глубина / контуры из фото-примера (Union Control LoRA, 900 МБ)"],
     "cons": ["20B — тяжёлая: FP8 — 20,4 ГБ плюс энкодер 9,4 ГБ",
              "На RTX 20/GTX 16 — FP32-вычисления (нет BF16), медленно"],
-    "license": "Apache 2.0", "default_selected": False, "modes": ["t2i"],
+    "license": "Apache 2.0", "default_selected": False, "modes": ["t2i", "control"],
     "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp32"],
     "links": [HF + "Comfy-Org/Qwen-Image_ComfyUI"], "perf": {"rtx_spark_1024": "≈ 55–60 с (50 шагов)"},
 })
@@ -488,7 +525,7 @@ for _m in models:
     _m["prompt_lang"] = _lang
     _m["prompt_lang_note"] = _note
 
-catalog = {"version": 1, "updated": date.today().isoformat(), "files": files, "models": models}
+catalog = {"version": 1, "updated": date.today().isoformat(), "files": files, "models": models, "tools": tools()}
 
 if __name__ == "__main__":
     out = os.path.join(os.path.dirname(__file__), "..", "genstudio", "catalog.json")
