@@ -99,13 +99,16 @@ def set_window_icon_win32(title: str, icon_file: str) -> None:
 class JsApi:
     """Методы, доступные из JS как window.pywebview.api.*"""
 
+    # ВАЖНО: pywebview обходит все публичные атрибуты js_api и пробрасывает их в JS.
+    # Ссылка на окно в публичном атрибуте приводит к обходу window.native (WinForms/WebView2)
+    # из чужого потока, бесконечной рекурсии и зависанию окна. Поэтому только "_"-атрибуты.
     def __init__(self):
-        self.window = None
-        self.force = False
+        self._window = None
+        self._force = False
 
     def pick_folder(self, start: str = ""):
         import webview
-        res = self.window.create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
+        res = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
         if not res:
             return None
         return res[0] if isinstance(res, (list, tuple)) else res
@@ -114,15 +117,15 @@ class JsApi:
         import webview
         types = {"model": ("Файлы моделей (*.safetensors;*.gguf;*.ckpt;*.pt;*.pth)", "Все файлы (*.*)"),
                  "media": ("Картинки и видео (*.png;*.jpg;*.jpeg;*.webp;*.mp4;*.mov;*.webm)", "Все файлы (*.*)")}
-        res = self.window.create_file_dialog(webview.FileDialog.OPEN, directory=start or "",
+        res = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=start or "",
                                              allow_multiple=False, file_types=types.get(kind, ("Все файлы (*.*)",)))
         if not res:
             return None
         return res[0] if isinstance(res, (list, tuple)) else res
 
     def force_close(self):
-        self.force = True
-        threading.Thread(target=self.window.destroy, daemon=True).start()
+        self._force = True
+        threading.Thread(target=self._window.destroy, daemon=True).start()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -174,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     url = f"http://127.0.0.1:{args.port}/" + ("#setup" if args.setup else "")
     window = webview.create_window("GenStudio", url, js_api=api, width=1440, height=920, min_size=(380, 560),
                                    background_color="#0f1114", text_select=True)
-    api.window = window
+    api._window = window
     state.pick_folder_cb = api.pick_folder
 
     def focus():
@@ -188,13 +191,13 @@ def main(argv: list[str] | None = None) -> int:
     state.focus_cb = focus
 
     def quit_app():
-        api.force = True
+        api._force = True
         threading.Thread(target=window.destroy, daemon=True).start()
     state.quit_cb = quit_app
 
     def on_closing():
         busy = state.gen.busy()
-        if busy and not api.force:
+        if busy and not api._force:
             # вопрос показываем в самой странице (из отдельного потока: событие closing приходит в UI-потоке)
             threading.Thread(target=lambda: window.evaluate_js(
                 "window.GS && GS.onCloseBlocked && GS.onCloseBlocked()"), daemon=True).start()

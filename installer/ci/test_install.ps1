@@ -185,6 +185,48 @@ try {
         $results | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $LogDir 'validate-results.json')
         Check ($results.Count -gt 0) "проверено сочетаний модель/режим: $($results.Count)"
     }
+
+    # ------------------------------------------------------------ 6b. окно приложения (GUI) не зависает
+    Step 'Запуск окна GenStudio (мастер настройки) и проверка, что оно отвечает'
+    if (-not $procs[1].HasExited) { Stop-Process -Id $procs[1].Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
+    $appLog = Join-Path $appData 'logs\genstudio.log'
+    $logStart = if (Test-Path $appLog) { (Get-Item $appLog).Length } else { 0 }
+    $gui = Start-Process -FilePath (Join-Path $InstallDir 'GenStudio.exe') `
+        -ArgumentList "--setup --no-engine --comfy-url http://127.0.0.1:$ComfyPort --port $ApiPort" -PassThru
+    $win = $null
+    for ($i = 0; $i -lt 60 -and -not $win; $i++) {
+        Start-Sleep -Seconds 2
+        $win = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like 'GenStudio*' } | Select-Object -First 1
+    }
+    Check ($null -ne $win) 'окно GenStudio появилось'
+    if ($win) {
+        $hung = 0
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Seconds 3
+            $p = Get-Process -Id $win.Id -ErrorAction SilentlyContinue
+            if (-not $p) { break }
+            $p.Refresh()
+            if (-not $p.Responding -or $p.MainWindowTitle -like '*Не отвечает*' -or $p.MainWindowTitle -like '*Not Responding*') { $hung++ }
+        }
+        Check ($hung -eq 0) "окно отвечает 30 секунд подряд (зависаний: $hung)"
+        $setupOk = $false
+        try { $si = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/setup/info" -TimeoutSec 30; $setupOk = $true } catch { }
+        Check $setupOk 'мастер получает данные о компьютере (/api/setup/info)'
+        try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save((Join-Path $LogDir 'gui-setup.png')); $g.Dispose(); $bmp.Dispose()
+        } catch { Write-Host "  (скриншот не снят: $($_.Exception.Message))" }
+        $newLog = ''
+        if (Test-Path $appLog) {
+            $fs = [System.IO.File]::Open($appLog, 'Open', 'Read', 'ReadWrite'); $fs.Seek($logStart, 'Begin') | Out-Null
+            $newLog = (New-Object System.IO.StreamReader($fs)).ReadToEnd(); $fs.Close()
+        }
+        Check (-not ($newLog -match 'Error while processing window|maximum recursion')) 'нет ошибок обхода js_api pywebview в логе'
+        Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
 }
 finally {
     Copy-Item (Join-Path $appData '*.log') $LogDir -ErrorAction SilentlyContinue
