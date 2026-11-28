@@ -18,6 +18,7 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")          # обычная HTTPS-загрузка без нативного xet
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ["CUDA_VISIBLE_DEVICES"] = ""  # переводчик всегда на процессоре, видеокарта остаётся движку
 
 from genstudio.translator import REPO_ID, translate_text  # noqa: E402
 
@@ -56,10 +57,14 @@ class Engine:
         send({"status": "loading", "message": "Загружаю переводчик…"})
         print("worker: загрузка модели", flush=True)
         import torch
+        # transformers на каждом шаге спрашивает torch.cuda.is_current_stream_capturing();
+        # на машинах без драйвера NVIDIA CUDA-сборка torch падает на этом вызове (access violation).
+        if not torch.cuda.is_available():
+            torch.cuda.is_current_stream_capturing = lambda: False
         from transformers import MarianMTModel, MarianTokenizer
         torch.set_num_threads(max(1, min(8, os.cpu_count() or 4)))
         self.tok = MarianTokenizer.from_pretrained(str(d))
-        self.model = MarianMTModel.from_pretrained(str(d), dtype=torch.float32).to("cpu").eval()
+        self.model = MarianMTModel.from_pretrained(str(d), dtype=torch.float32, attn_implementation="eager").to("cpu").eval()
         self.dir = d
         send({"status": "ready", "message": ""})
 
