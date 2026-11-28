@@ -53,32 +53,59 @@ def chunk_for_model(text: str) -> list[str]:
     return pieces
 
 
+PH = "ZQX{}"  # заглушка для текста в кавычках: латинский «токен», который модель переносит как есть
+
+
+def _translate_plain(core: str, translate_batch: Callable[[list[str]], list[str]]) -> str:
+    chunks = chunk_for_model(core)
+    tr = translate_batch(chunks) if chunks else []
+    body = " ".join(t.strip() for t in tr if t.strip())
+    # перевод часто добавляет точку в конце, которой не было в оригинале
+    if body.endswith(".") and not core.rstrip().endswith((".", "!", "?", "…")):
+        body = body[:-1]
+    return body
+
+
+def _translate_segments(line: str, translate_batch: Callable[[list[str]], list[str]]) -> str:
+    parts: list[str] = []
+    for seg, do in split_segments(line):
+        if not do:
+            parts.append(seg)
+            continue
+        lead = seg[: len(seg) - len(seg.lstrip())]
+        trail = seg[len(seg.rstrip()):]
+        core = seg.strip()
+        parts.append(lead + _translate_plain(core, translate_batch) + trail if core else seg)
+    return "".join(parts)
+
+
+def _translate_line(line: str, translate_batch: Callable[[list[str]], list[str]]) -> str:
+    if not has_cyrillic(line):
+        return line
+    quotes = [m.group(0) for m in QUOTED.finditer(line)]
+    if not quotes:
+        lead = line[: len(line) - len(line.lstrip())]
+        trail = line[len(line.rstrip()):]
+        return lead + _translate_plain(line.strip(), translate_batch) + trail
+    # 1) целиком, с заглушками вместо кавычек — фраза переводится связно
+    i = iter(range(len(quotes)))
+    masked = QUOTED.sub(lambda m: PH.format(next(i)), line)
+    lead = masked[: len(masked) - len(masked.lstrip())]
+    trail = masked[len(masked.rstrip()):]
+    out = _translate_plain(masked.strip(), translate_batch)
+    if all(out.count(PH.format(k)) == 1 for k in range(len(quotes))) and not re.search(r"ZQX\d", re.sub(r"ZQX\d+", "", out)):
+        for k, q in enumerate(quotes):
+            out = out.replace(PH.format(k), q)
+        return lead + out + trail
+    # 2) запасной путь: куски вокруг кавычек по отдельности
+    return _translate_segments(line, translate_batch)
+
+
 def translate_text(text: str, translate_batch: Callable[[list[str]], list[str]]) -> str:
-    """Переводит текст, сохраняя кавычки, переводы строк и окружающие пробелы."""
+    """Переводит текст, сохраняя текст в кавычках, переводы строк и окружающие пробелы."""
     if not has_cyrillic(text):
         return text
-    result: list[str] = []
-    for line in text.split("\n"):
-        parts: list[str] = []
-        for seg, do in split_segments(line):
-            if not do:
-                parts.append(seg)
-                continue
-            lead = seg[: len(seg) - len(seg.lstrip())]
-            trail = seg[len(seg.rstrip()):]
-            core = seg.strip()
-            if not core:
-                parts.append(seg)
-                continue
-            chunks = chunk_for_model(core)
-            tr = translate_batch(chunks) if chunks else []
-            body = " ".join(t.strip() for t in tr if t.strip())
-            # перевод часто добавляет точку в конце куска, которой не было в оригинале
-            if body.endswith(".") and not core.rstrip().endswith((".", "!", "?", "…")):
-                body = body[:-1]
-            parts.append(lead + body + trail)
-        result.append("".join(parts))
-    return "\n".join(result)
+    return "\n".join(_translate_line(line, translate_batch) for line in text.split("\n"))
 
 
 class Translator:

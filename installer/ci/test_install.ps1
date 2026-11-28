@@ -209,6 +209,7 @@ try {
             $outside = $tr.Replace('«Алматы»', '')
             Check (-not ($outside -match '[А-Яа-яЁё]')) 'вне кавычек не осталось кириллицы'
             Check ($tr -match '(?i)rain|coat|street') 'перевод осмысленный (rain/coat/street)'
+            Check (-not ($tr -match 'ZQX')) 'служебные заглушки не попали в текст'
         }
         $t0 = Get-Date
         try { $r2 = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/translate" -Method Post -ContentType 'application/json; charset=utf-8' `
