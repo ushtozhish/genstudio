@@ -1426,3 +1426,99 @@ async function boot() {
   else switchTab(["create", "models", "settings"].includes(tab) ? tab : "create");
 }
 boot();
+
+
+// ------------------------------------------------------------------ перевод промпта RU→EN прямо в поле
+const TR = { orig: {}, ours: {}, busy: false };
+const CYR_RE = /[А-Яа-яЁёІіЇїЄєҚқҒғҮүҰұӨөҺһӘә]/;
+function setFieldText(el, text) {
+  el.focus();
+  el.select();
+  // execCommand сохраняет историю, поэтому Ctrl+Z тоже возвращает русский текст
+  let done = false;
+  try { done = document.execCommand("insertText", false, text); } catch (e) { done = false; }
+  if (!done || el.value !== text) el.value = text;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+async function translateField(id) {
+  const el = $("#" + id);
+  const btn = $(id === "prompt" ? "#trPrompt" : "#trNegative");
+  const undo = $(id === "prompt" ? "#undoPrompt" : "#undoNegative");
+  const text = el.value;
+  if (!CYR_RE.test(text)) { toast("В поле нет русского текста — переводить нечего"); return; }
+  if (TR.busy) return;
+  TR.busy = true;
+  const label = btn.textContent; btn.textContent = "Перевожу…"; btn.disabled = true;
+  const st = $("#trStatus");
+  const poll = setInterval(async () => {
+    try {
+      const s = await api("/api/translate/status", undefined, { quiet: true });
+      if (s.status === "downloading" || s.status === "loading") { st.textContent = s.message; setVisible(st, true); }
+    } catch (e) { /* */ }
+  }, 700);
+  try {
+    const r = await api("/api/translate", { text });
+    if (r.changed) {
+      TR.orig[id] = text;
+      TR.ours[id] = r.text;
+      setFieldText(el, r.text);
+      setVisible(undo, true);
+    }
+  } catch (e) { /* toast уже показан */ }
+  finally {
+    clearInterval(poll); setVisible(st, false);
+    btn.textContent = label; btn.disabled = false; TR.busy = false;
+    updateLangHint();
+  }
+}
+function undoTranslate(id) {
+  const el = $("#" + id);
+  if (TR.orig[id] === undefined) return;
+  setFieldText(el, TR.orig[id]);
+  delete TR.orig[id]; delete TR.ours[id];
+  setVisible($(id === "prompt" ? "#undoPrompt" : "#undoNegative"), false);
+  updateLangHint();
+}
+function updateLangHint() {
+  const hint = $("#langHint");
+  if (!hint) return;
+  const m = typeof curModel === "function" ? curModel() : null;
+  const need = m && m.prompt_lang && m.prompt_lang !== "multi";
+  const cyr = CYR_RE.test($("#prompt").value) || CYR_RE.test($("#negative").value);
+  if (need && cyr) {
+    hint.innerHTML = "";
+    hint.append(document.createTextNode(m.prompt_lang_note || "Эта модель плохо понимает русский — переведите промпт."));
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "btn small"; b.textContent = "Перевести всё";
+    b.onclick = async () => {
+      if (CYR_RE.test($("#prompt").value)) await translateField("prompt");
+      if (CYR_RE.test($("#negative").value)) await translateField("negative");
+    };
+    hint.append(b);
+    setVisible(hint, true);
+  } else setVisible(hint, false);
+}
+for (const id of ["prompt", "negative"]) {
+  const el = $("#" + id);
+  el.addEventListener("input", () => {
+    // пользователь сам правит переведённый текст — кнопка «Вернуть русский» остаётся, пока текст не изменён
+    if (TR.ours[id] !== undefined && el.value !== TR.ours[id]) {
+      setVisible($(id === "prompt" ? "#undoPrompt" : "#undoNegative"), false);
+      delete TR.orig[id]; delete TR.ours[id];
+    }
+    updateLangHint();
+  });
+}
+$("#trPrompt").onclick = () => translateField("prompt");
+$("#trNegative").onclick = () => translateField("negative");
+$("#undoPrompt").onclick = () => undoTranslate("prompt");
+$("#undoNegative").onclick = () => undoTranslate("negative");
+$("#modelSelect").addEventListener("change", updateLangHint);
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === "KeyE")) {
+    e.preventDefault();
+    const id = document.activeElement && document.activeElement.id === "negative" ? "negative" : "prompt";
+    translateField(id);
+  }
+});
+setTimeout(updateLangHint, 500);

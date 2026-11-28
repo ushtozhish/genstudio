@@ -71,6 +71,8 @@ class App:
         self.imp = Importer(self.cfg, self.mm, self.notify, self.paths_changed)
         self.upd = Updater(self.cfg, self.mm, self.notify)
         self.gen = Generator(self.cfg, self.mm, self.engine, self.history, self.hw, self.notify)
+        from .translator import Translator
+        self.translator = Translator(lambda: self.cfg.models_dir, lambda: self.cfg.get("hf_token") or "")
         self.focus_cb: Callable[[], None] | None = None
         self.quit_cb: Callable[[], None] | None = None
         self.pick_folder_cb = None
@@ -949,6 +951,23 @@ def build_app(state: App) -> web.Application:
     @r.get("/api/models/installed")
     async def models_installed(request):
         return ok(await asyncio.get_running_loop().run_in_executor(None, S.installed_view))
+
+    @r.post("/api/translate")
+    async def translate(request):
+        b = await body(request)
+        text = str(b.get("text") or "")
+        from .translator import has_cyrillic
+        if not has_cyrillic(text):
+            return ok({"text": text, "changed": False})
+        try:
+            res = await asyncio.get_running_loop().run_in_executor(None, S.translator.translate, text)
+        except Exception as e:  # noqa: BLE001
+            return err(f"Не удалось перевести: {e}. Проверьте интернет для первой загрузки переводчика.", 500)
+        return ok({"text": res, "changed": res != text})
+
+    @r.get("/api/translate/status")
+    async def translate_status(request):
+        return ok({**S.translator.state, "installed": S.translator.installed()})
 
     @r.get("/api/modes")
     async def modes(request):

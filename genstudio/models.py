@@ -476,6 +476,7 @@ class ModelManager:
                 err = ""
             v = self.variant(m["id"], vid) or {}
             res.append({"id": m["id"], "name": m.get("name", m["id"]), "kind": m.get("kind"),
+                        "prompt_lang": m.get("prompt_lang", "multi"), "prompt_lang_note": m.get("prompt_lang_note", ""),
                         "variant": vid, "variant_title": v.get("title", vid), "modes": modes,
                         "custom": self.custom_models_for(m["id"]), "error": err,
                         "censorship": m.get("censorship") or {}})

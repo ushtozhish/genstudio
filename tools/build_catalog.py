@@ -476,6 +476,18 @@ for _fid, _est in EST.items():
     if files[_fid].get("size_gb") is None:
         files[_fid]["est_size_gb"] = _est
 
+# Насколько модель понимает русский промпт (по текстовому энкодеру)
+PROMPT_LANG = {
+    "sdxl": ("en_only", "SDXL (CLIP) понимает только английский — переведите промпт."),
+    "flux1_dev": ("en_only", "FLUX.1 (T5) почти не понимает русский — переведите промпт."),
+    "wan22_ti2v_5b": ("en_better", "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."),
+    "wan22_14b": ("en_better", "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."),
+}
+for _m in models:
+    _lang, _note = PROMPT_LANG.get(_m["id"], ("multi", "Понимает русский, но на английском результат обычно точнее."))
+    _m["prompt_lang"] = _lang
+    _m["prompt_lang_note"] = _note
+
 catalog = {"version": 1, "updated": date.today().isoformat(), "files": files, "models": models}
 
 if __name__ == "__main__":

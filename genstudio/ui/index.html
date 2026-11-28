@@ -45,11 +45,26 @@
             <div class="note warn hidden" id="modeMissing"></div>
           </div>
           <div class="field">
-            <label for="prompt">Промпт</label>
-            <textarea id="prompt" rows="5" placeholder="Опишите, что должно быть в кадре: сцена, свет, движение камеры…"></textarea>
+            <div class="lblrow">
+              <label for="prompt">Промпт</label>
+              <div class="trbtns">
+                <button type="button" class="btn small" id="trPrompt" title="Перевести на английский прямо в поле (Ctrl+Shift+E)">На английский</button>
+                <button type="button" class="btn small hidden" id="undoPrompt" title="Вернуть исходный русский текст">Вернуть русский</button>
+              </div>
+            </div>
+            <textarea id="prompt" rows="5" placeholder="Опишите, что должно быть в кадре: сцена, свет, движение камеры… Можно по-русски — кнопка «На английский» переведёт прямо здесь. Текст в кавычках «…» не переводится."></textarea>
+            <div class="note warn hidden" id="langHint"></div>
+            <div class="note hidden" id="trStatus"></div>
           </div>
           <details class="field" id="negWrap">
             <summary>Негативный промпт</summary>
+            <div class="lblrow">
+              <span></span>
+              <div class="trbtns">
+                <button type="button" class="btn small" id="trNegative" title="Перевести на английский прямо в поле">На английский</button>
+                <button type="button" class="btn small hidden" id="undoNegative" title="Вернуть исходный русский текст">Вернуть русский</button>
+              </div>
+            </div>
             <textarea id="negative" rows="3" placeholder="Чего не должно быть"></textarea>
           </details>
           <div class="field" id="inputsWrap">

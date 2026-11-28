@@ -296,3 +296,11 @@ main { padding: 14px 18px 40px; }
   .kv > div:nth-child(odd) { margin-top: 6px; }
   .hist-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
+
+/* перевод промпта */
+.lblrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-bottom: 6px; }
+.lblrow label { margin: 0; }
+.trbtns { display: flex; flex-wrap: wrap; gap: 6px; }
+.trbtns .btn { white-space: normal; text-align: center; height: auto; }
+#langHint, #trStatus { margin-top: 6px; }
+#langHint .btn { margin-left: 6px; }

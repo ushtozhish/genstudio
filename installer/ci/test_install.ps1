@@ -186,6 +186,33 @@ try {
         Check ($results.Count -gt 0) "проверено сочетаний модель/режим: $($results.Count)"
     }
 
+    # ------------------------------------------------------------ 6a. офлайн-переводчик RU→EN (реальная загрузка модели)
+    if ($apiReady) {
+        Step 'Перевод промпта RU→EN (Opus-MT, первая загрузка ≈300 МБ)'
+        $src = 'Девушка в красном пальто идёт по ночной улице под дождём, вывеска «Алматы» светится неоном. Камера медленно отъезжает назад.'
+        $tr = $null
+        try {
+            $r = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/translate" -Method Post -ContentType 'application/json; charset=utf-8' `
+                -Body ([System.Text.Encoding]::UTF8.GetBytes((@{ text = $src } | ConvertTo-Json -Compress))) -TimeoutSec 900
+            $tr = $r.data.text
+        } catch { Write-Host "       $($_.Exception.Message)" }
+        Write-Host "       RU: $src"
+        Write-Host "       EN: $tr"
+        Check ([bool]$tr) 'переводчик вернул текст'
+        if ($tr) {
+            Check ($tr.Contains('«Алматы»')) 'текст в кавычках «…» не переведён'
+            $outside = $tr.Replace('«Алматы»', '')
+            Check (-not ($outside -match '[А-Яа-яЁё]')) 'вне кавычек не осталось кириллицы'
+            Check ($tr -match '(?i)rain|coat|street') 'перевод осмысленный (rain/coat/street)'
+        }
+        $t0 = Get-Date
+        try { $r2 = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/translate" -Method Post -ContentType 'application/json; charset=utf-8' `
+                -Body ([System.Text.Encoding]::UTF8.GetBytes((@{ text = 'Кот сидит на крыше на закате' } | ConvertTo-Json -Compress))) -TimeoutSec 120 } catch { }
+        $sec = ((Get-Date) - $t0).TotalSeconds
+        Write-Host ("       повторный перевод: {0:N1} с → {1}" -f $sec, $r2.data.text)
+        Check ($sec -lt 20) 'повторный перевод быстрый (модель уже загружена)'
+    }
+
     # ------------------------------------------------------------ 6b. окно приложения (GUI) не зависает
     Step 'Запуск окна GenStudio (мастер настройки) и проверка, что оно отвечает'
     if (-not $procs[1].HasExited) { Stop-Process -Id $procs[1].Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
