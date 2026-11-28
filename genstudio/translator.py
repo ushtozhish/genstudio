@@ -149,7 +149,13 @@ class Translator:
                 while True:
                     line = p.stdout.readline()
                     if not line:
-                        code = p.poll()
+                        try:
+                            code = p.wait(timeout=10)
+                        except Exception:  # noqa: BLE001
+                            code = p.poll()
+                        if isinstance(code, int) and code < 0:
+                            code = code & 0xFFFFFFFF
+                        code = hex(code) if isinstance(code, int) and code > 0xFFFF else code
                         raise RuntimeError(f"процесс переводчика завершился (код {code}); подробности в logs\\translator.log")
                     try:
                         msg = json.loads(line.decode("utf-8"))

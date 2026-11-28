@@ -6,10 +6,13 @@
 """
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import sys
 import traceback
+
+faulthandler.enable(file=sys.stderr, all_threads=True)
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")          # обычная HTTPS-загрузка без нативного xet
@@ -51,6 +54,7 @@ class Engine:
             d.mkdir(parents=True, exist_ok=True)
             snapshot_download(REPO_ID, local_dir=str(d), allow_patterns=allow, token=token or None)
         send({"status": "loading", "message": "Загружаю переводчик…"})
+        print("worker: загрузка модели", flush=True)
         import torch
         from transformers import MarianMTModel, MarianTokenizer
         torch.set_num_threads(max(1, min(8, os.cpu_count() or 4)))
@@ -61,6 +65,7 @@ class Engine:
 
     def batch(self, texts: list[str]) -> list[str]:
         import torch
+        print(f"worker: перевод {len(texts)} кусков, torch {torch.__version__}, threads {torch.get_num_threads()}", flush=True)
         enc = self.tok(texts, return_tensors="pt", padding=True, truncation=True, max_length=512)
         with torch.inference_mode():
             out = self.model.generate(**enc, num_beams=4, max_new_tokens=512)
