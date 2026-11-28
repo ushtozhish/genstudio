@@ -175,7 +175,7 @@ const S = {
 };
 let F = {
   model: "", custom: "", mode: "", prompt: "", negative: "", preset: "480p", orient: "h", width: 832, height: 480,
-  seconds: 2, photo: false, steps: 20, cfg: 5, fps: 24, seed: 0, seedRandom: true, loras: [], files: {}, filesMeta: {}, opts: {}, negAuto: "",
+  seconds: 2, photo: false, steps: 20, cfg: 5, fps: 24, seed: 0, seedRandom: true, teCpu: null, loras: [], files: {}, filesMeta: {}, opts: {}, negAuto: "",
 };
 const saveUi = debounce(() => {
   try { localStorage.setItem("gs_ui", JSON.stringify(F)); } catch (e) { /* */ }
@@ -843,7 +843,8 @@ async function generate() {
   if (!F.prompt.trim() && !modeInputs(mode).length) { toast("Напишите промпт", "err"); $("#prompt").focus(); return; }
   const m = curModel();
   const params = { prompt: F.prompt, negative: F.negative, width: F.width, height: F.height, steps: F.steps, cfg: F.cfg,
-    seed: F.seedRandom ? -1 : F.seed, loras: F.loras.map((l) => ({ file: l.file, strength: l.strength })) };
+    seed: F.seedRandom ? -1 : F.seed, loras: F.loras.map((l) => ({ file: l.file, strength: l.strength })),
+    te_device: F.teCpu ? "cpu" : "default" };
   if (mode.is_video) { params.fps = F.fps; if (F.photo) params.photo = true; else params.seconds = F.seconds; } else params.photo = true;
   if (F.custom) { const c = (m.custom || []).find((x) => x.id === F.custom); if (c) params.model_file = c.comfy_name; }
   const files = {};
@@ -1937,3 +1938,39 @@ $("#setCivitaiSave").onclick = async () => { await api("/api/settings", { civita
 $("#setCivitaiGet").onclick = () => api("/api/open_url", { url: "https://civitai.com/user/account" });
 $("#setCivitaiNsfw").onchange = (e) => api("/api/settings", { civitai_nsfw: e.target.checked });
 $("#setCivitaiBlur").onchange = (e) => api("/api/settings", { civitai_blur: e.target.checked });
+
+
+// ------------------------------------------------------------------ «Вернуть рекомендуемые» и энкодер на CPU
+function recommendedFor(mode) {
+  const d = (mode && mode.defaults) || {}, rec = (mode && mode.recommended) || {};
+  return { steps: rec.steps || d.steps || 20, cfg: d.cfg ?? 5, fps: mode.fps || d.fps || 16 };
+}
+function updateAdvResetInfo() {
+  const mode = typeof curMode === "function" ? curMode() : null;
+  const info = $("#advResetInfo"); if (!info || !mode) return;
+  const r = recommendedFor(mode);
+  const changed = F.steps !== r.steps || +F.cfg !== +r.cfg || (mode.is_video && +F.fps !== +r.fps) || !F.seedRandom;
+  info.textContent = changed ? `Рекомендуемые: шаги ${r.steps}, CFG ${r.cfg}${mode.is_video ? ", " + r.fps + " кадров/с" : ""}` : "Сейчас стоят рекомендуемые значения";
+}
+$("#advReset").onclick = () => {
+  const mode = curMode(); if (!mode) return;
+  const r = recommendedFor(mode);
+  F.steps = r.steps; F.cfg = r.cfg; F.fps = r.fps; F.seedRandom = true;
+  $("#steps").value = F.steps; $("#cfg").value = F.cfg; $("#fps").value = F.fps;
+  $("#seedRandom").checked = true; $("#seedRandom").dispatchEvent(new Event("change"));
+  saveUi(); estimate(); updateAdvResetInfo();
+  toast("Вернул рекомендуемые настройки для этой модели", "ok");
+};
+for (const id of ["steps", "cfg", "fps", "seedRandom"]) $("#" + id).addEventListener("input", updateAdvResetInfo);
+$("#seedRandom").addEventListener("change", updateAdvResetInfo);
+$("#modeTabs").addEventListener("click", () => setTimeout(updateAdvResetInfo, 50));
+$("#modelSelect").addEventListener("change", () => setTimeout(updateAdvResetInfo, 50));
+setTimeout(updateAdvResetInfo, 800);
+function teCpuDefault() {
+  // по умолчанию — включено на картах до 12 ГБ при 16+ ГБ ОЗУ
+  const hw = S.hw || {}; const g = (hw.gpus || [])[0] || hw.gpu || {};
+  const vram = g.vram_gb || hw.vram_gb || 0, ram = hw.ram_gb || (hw.memory && hw.memory.total_gb) || 0;
+  return vram > 0 && vram <= 12 && ram >= 16;
+}
+$("#teCpu").addEventListener("change", (e) => { F.teCpu = e.target.checked; saveUi(); });
+setTimeout(() => { if (F.teCpu === null || F.teCpu === undefined) F.teCpu = teCpuDefault(); $("#teCpu").checked = !!F.teCpu; }, 900);

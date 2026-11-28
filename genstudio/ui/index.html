@@ -144,6 +144,12 @@
               <button class="btn small" id="seedCopy">Копировать</button>
             </div>
             <div class="fhint seed-hint">Seed <span class="qi" tabindex="0" role="img" aria-label="Подсказка" title="Номер начального шума. Одинаковый seed + те же настройки = тот же результат. Зафиксируйте удачный и меняйте промпт, чтобы видеть влияние именно правки.">?</span> — Номер начального шума. Одинаковый seed + те же настройки = тот же результат. Зафиксируйте удачный и меняйте промпт, чтобы видеть влияние именно правки.</div>
+            <div class="row gap wrap mt"><label class="check"><input type="checkbox" id="teCpu"> Текстовый энкодер на процессоре <span class="qi" tabindex="0" role="img" aria-label="Подсказка" title="Часть модели, которая читает промпт, работает на процессоре и в оперативной памяти. Видеопамять остаётся целиком под генерацию — меньше выгрузок, на картах 6–12 ГБ это часто быстрее. Чтение промпта станет дольше (несколько секунд, повторно для того же промпта — мгновенно). Нужно ≥16 ГБ ОЗУ.">?</span></label></div>
+            <div class="fhint">Освобождает видеопамять под генерацию: на картах 6–12 ГБ часто быстрее. Нужно 16 ГБ ОЗУ и больше.</div>
+            <div class="row gap wrap mt">
+              <button class="btn small" id="advReset" title="Шаги, CFG и кадры/с — как рекомендовано для этой модели и режима; seed снова случайный">Вернуть рекомендуемые</button>
+              <span class="muted small" id="advResetInfo"></span>
+            </div>
           </details>
 
           <div class="forecast" id="forecast">

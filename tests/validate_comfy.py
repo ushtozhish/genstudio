@@ -281,5 +281,11 @@ nok = 0
 for label, ok, msg in results:
     print(("OK   " if ok else "FAIL ") + label + ("" if ok or not msg else "\n     " + msg))
     nok += (not ok)
+# текстовый энкодер на процессоре — для каждой модели в режиме по умолчанию
+for _m in cat["models"]:
+    _modes = wf.list_modes(_m["id"])
+    if _modes:
+        run(f"{_m['id']}:{_modes[0]['id']}:te_cpu", _m["id"], _modes[0]["id"], {"prompt": "a cat", "te_device": "cpu", "seconds": 1})
+
 print(f"\n{len(results) - nok}/{len(results)} OK")
 sys.exit(1 if nok else 0)

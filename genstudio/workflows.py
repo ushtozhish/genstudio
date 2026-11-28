@@ -1234,6 +1234,9 @@ _BUILDERS = {
 }
 
 
+TE_LOADERS = {"CLIPLoader", "DualCLIPLoader", "TripleCLIPLoader", "QuadrupleCLIPLoader", "LTXAVTextEncoderLoader"}
+
+
 def build_prompt(model_id: str, mode_id: str, params: dict, files: dict, installed_files: dict) -> dict:
     """Возвращает API-промпт ComfyUI {node_id: {class_type, inputs}}. Бросает WorkflowError /
     MissingFilesError (с .file_ids) с понятным русским текстом."""
@@ -1242,7 +1245,13 @@ def build_prompt(model_id: str, mode_id: str, params: dict, files: dict, install
         raise WorkflowError(m.get("unsupported_reason") or f"Генерация моделью {m.get('name')} не поддерживается")
     _mode_def(model_id, mode_id)
     ctx = _Ctx(model_id, dict(params or {}), installed_files or {})
-    return _BUILDERS[model_id](mode_id, dict(params or {}), dict(files or {}), ctx)
+    prompt = _BUILDERS[model_id](mode_id, dict(params or {}), dict(files or {}), ctx)
+    # Текстовый энкодер на процессоре: освобождает видеопамять под саму модель генерации.
+    if (params or {}).get("te_device") == "cpu":
+        for node in prompt.values():
+            if node.get("class_type") in TE_LOADERS and "device" in node.get("inputs", {}):
+                node["inputs"]["device"] = "cpu"
+    return prompt
 
 
 def required_files(model_id: str, mode_id: str, params: dict | None = None,
