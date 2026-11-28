@@ -172,6 +172,10 @@ class App:
         os._exit(0)
 
     def shutdown_engine(self) -> None:
+        try:
+            self.translator.unload()
+        except Exception:  # noqa: BLE001
+            pass
         self.engine.stop()
 
     # ---------- снимок состояния ----------

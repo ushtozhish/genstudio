@@ -199,6 +199,11 @@ try {
         Write-Host "       RU: $src"
         Write-Host "       EN: $tr"
         Check ([bool]$tr) 'переводчик вернул текст'
+        if (-not $tr) {
+            foreach ($lf in @((Join-Path $appData 'logs\translator.log'), (Join-Path $LogDir 'app.err.log'), (Join-Path $appData 'logs\genstudio.log'))) {
+                if (Test-Path $lf) { Write-Host "       --- $lf (хвост)"; Get-Content $lf -Tail 40 | ForEach-Object { Write-Host "       $_" } }
+            }
+        }
         if ($tr) {
             Check ($tr.Contains('«Алматы»')) 'текст в кавычках «…» не переведён'
             $outside = $tr.Replace('«Алматы»', '')

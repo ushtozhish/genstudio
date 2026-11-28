@@ -82,12 +82,16 @@ def translate_text(text: str, translate_batch: Callable[[list[str]], list[str]])
 
 
 class Translator:
+    """Переводчик в отдельном процессе (genstudio.translate_worker): падение torch/загрузки
+    не роняет приложение; процесс живёт, пока открыта программа, — повторные переводы мгновенные."""
+
     def __init__(self, base_dir_fn: Callable[[], Path | None], token_fn: Callable[[], str] | None = None):
         self._base_dir_fn = base_dir_fn
         self._token_fn = token_fn or (lambda: "")
         self._lock = threading.Lock()
-        self._model = None
-        self._tok = None
+        self._proc = None
+        self._log = None
+        self._seq = 0
         self.state: dict[str, Any] = {"status": "idle", "message": ""}
 
     def model_dir(self) -> Path:
@@ -102,50 +106,79 @@ class Translator:
         return (d / "config.json").exists() and (d / "source.spm").exists() and \
             any((d / f).exists() for f in ("model.safetensors", "pytorch_model.bin"))
 
-    def _download(self) -> None:
-        from huggingface_hub import HfApi, snapshot_download
-        token = self._token_fn() or None
-        self.state = {"status": "downloading", "message": "Скачиваю переводчик (≈300 МБ, один раз)…"}
-        files = HfApi().list_repo_files(REPO_ID, token=token)
-        weights = "model.safetensors" if "model.safetensors" in files else "pytorch_model.bin"
-        allow = [f for f in files if f.endswith((".json", ".spm", ".txt"))] + [weights]
-        d = self.model_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        snapshot_download(REPO_ID, local_dir=str(d), allow_patterns=allow, token=token)
+    def _python(self) -> str:
+        import sys
+        exe = Path(sys.executable)
+        if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
+            return str(exe.parent / "python.exe")
+        return str(exe)
 
-    def _load(self) -> None:
-        if self._model is not None:
-            return
-        if not self.installed():
-            self._download()
-        self.state = {"status": "loading", "message": "Загружаю переводчик…"}
-        import torch
-        from transformers import MarianMTModel, MarianTokenizer
-        d = str(self.model_dir())
-        self._tok = MarianTokenizer.from_pretrained(d)
-        self._model = MarianMTModel.from_pretrained(d, dtype=torch.float32).to("cpu").eval()
-        torch.set_num_threads(max(1, min(8, (torch.get_num_threads() or 4))))
-        self.state = {"status": "ready", "message": ""}
-
-    def _batch(self, texts: list[str]) -> list[str]:
-        import torch
-        enc = self._tok(texts, return_tensors="pt", padding=True, truncation=True, max_length=512)
-        with torch.inference_mode():
-            out = self._model.generate(**enc, num_beams=4, max_new_tokens=512)
-        return self._tok.batch_decode(out, skip_special_tokens=True)
+    def _start(self):
+        import os
+        import subprocess
+        import sys
+        if self._proc and self._proc.poll() is None:
+            return self._proc
+        from . import paths
+        logdir = paths.logs_dir()
+        logdir.mkdir(parents=True, exist_ok=True)
+        self._log = open(logdir / "translator.log", "ab")
+        env = dict(os.environ)
+        pkg_parent = str(Path(__file__).resolve().parent.parent)
+        env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["PYTHONIOENCODING"] = "utf-8"
+        kw: dict[str, Any] = {}
+        if os.name == "nt":
+            kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        self._proc = subprocess.Popen([self._python(), "-s", "-X", "utf8", "-m", "genstudio.translate_worker"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
+                                      cwd=pkg_parent, env=env, **kw)
+        return self._proc
 
     def translate(self, text: str) -> str:
+        import json
         with self._lock:
+            p = self._start()
+            self._seq += 1
+            rid = self._seq
+            req = {"id": rid, "op": "translate", "text": text, "model_dir": str(self.model_dir()),
+                   "token": self._token_fn() or ""}
             try:
-                self._load()
-                return translate_text(text, self._batch)
+                p.stdin.write((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+                p.stdin.flush()
+                while True:
+                    line = p.stdout.readline()
+                    if not line:
+                        code = p.poll()
+                        raise RuntimeError(f"процесс переводчика завершился (код {code}); подробности в logs\\translator.log")
+                    try:
+                        msg = json.loads(line.decode("utf-8"))
+                    except ValueError:
+                        continue
+                    if "status" in msg:
+                        self.state = {"status": msg["status"], "message": msg.get("message", "")}
+                        continue
+                    if msg.get("id") != rid:
+                        continue
+                    if msg.get("ok"):
+                        self.state = {"status": "ready", "message": ""}
+                        return msg.get("text", "")
+                    raise RuntimeError(msg.get("error") or "ошибка перевода")
             except Exception as e:  # noqa: BLE001
-                log.exception("перевод")
+                log.error("перевод: %s", e)
                 self.state = {"status": "error", "message": f"Переводчик недоступен: {e}"}
+                if p.poll() is not None:
+                    self._proc = None
                 raise
 
     def unload(self) -> None:
         with self._lock:
-            self._model = None
-            self._tok = None
+            if self._proc and self._proc.poll() is None:
+                try:
+                    self._proc.stdin.write(b'{"op":"quit"}\n')
+                    self._proc.stdin.flush()
+                    self._proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    self._proc.kill()
+            self._proc = None
             self.state = {"status": "idle", "message": ""}
