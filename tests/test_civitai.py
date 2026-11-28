@@ -128,3 +128,12 @@ def test_custom_queue_survives_restart(env):
         finally:
             await dl2.stop()
     asyncio.run(main())
+
+
+def test_early_access_versions_sorted_last():
+    it = {"id": 1, "name": "x", "modelVersions": [
+        {"id": 2, "name": "new", "baseModel": "Krea 2", "availability": "EarlyAccess", "earlyAccessEndsAt": "2099-01-01T00:00:00.000Z",
+         "files": [{"name": "a.safetensors", "type": "Model"}]},
+        {"id": 3, "name": "old", "baseModel": "Krea 2", "availability": "Public", "files": [{"name": "b.safetensors", "type": "Model"}]}]}
+    r = civitai.simplify(it, ["Krea 2"])
+    assert [v["name"] for v in r["versions"]] == ["old", "new"] and r["versions"][1]["early_access"]

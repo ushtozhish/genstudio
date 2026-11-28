@@ -43,6 +43,11 @@ BASE_PATTERNS: dict[str, list[str]] = {
 SORTS = {"popular": "Most Downloaded", "rated": "Highest Rated", "liked": "Most Liked", "new": "Newest"}
 
 
+def _now_iso() -> str:
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def match_bases(model_id: str, enum_values: list[str]) -> list[str]:
     pats = [re.compile(p, re.I) for p in BASE_PATTERNS.get(model_id, [])]
     return [v for v in enum_values if any(p.search(v) for p in pats)]
@@ -70,7 +75,10 @@ def simplify(item: dict, bases: list[str]) -> dict | None:
         f = _pick_file(v.get("files") or [])
         if not f:
             continue
+        ea_end = v.get("earlyAccessEndsAt") or v.get("earlyAccessDeadline") or ""
+        early = str(v.get("availability") or "").lower() == "earlyaccess" or bool(ea_end and ea_end > _now_iso())
         versions.append({
+            "early_access": early, "early_access_ends": ea_end if early else "",
             "version_id": v.get("id"), "name": v.get("name") or "", "base": v.get("baseModel") or "",
             "trained_words": [w.strip() for w in (v.get("trainedWords") or []) if str(w).strip()],
             "file": f.get("name"), "size_mb": round((f.get("sizeKB") or 0) / 1024, 1),
@@ -80,6 +88,8 @@ def simplify(item: dict, bases: list[str]) -> dict | None:
         })
     if not versions:
         return None
+    # бесплатные версии — первыми (версии в раннем доступе скачиваются только за Buzz)
+    versions.sort(key=lambda x: x["early_access"])
     stats = item.get("stats") or {}
     return {"id": item.get("id"), "name": item.get("name") or "", "creator": (item.get("creator") or {}).get("username") or "",
             "nsfw": bool(item.get("nsfw")), "page": f"{SITE}/models/{item.get('id')}",

@@ -342,6 +342,10 @@ class Downloader:
                         body = (await r.text())[:300].replace("\n", " ").strip()
                     except Exception:  # noqa: BLE001
                         pass
+                    if "early access" in body.lower():
+                        raise PermissionError("Эта версия LoRA в раннем доступе (Early Access): автор откроет её бесплатно позже, "
+                                              "а сейчас Civitai отдаёт её только за Buzz. Выберите в карточке другую версию "
+                                              "(бесплатные — без пометки «ранний доступ») или подождите окончания срока.")
                     has_key = bool((self.cfg.get("civitai_token") or "").strip())
                     if not has_key:
                         raise PermissionError("Эту LoRA Civitai отдаёт только с ключом. Создайте бесплатный ключ: civitai.com → аватар → "

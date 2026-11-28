@@ -1867,9 +1867,11 @@ function cvCard(it, blurOn) {
       h("div", { class: "muted small" }, [it.creator ? "автор " + it.creator : "", v.base, v.size_mb ? v.size_mb + " МБ" : "", "↓ " + (it.downloads || 0).toLocaleString("ru-RU")].filter(Boolean).join(" · ")));
     if (it.versions.length > 1) {
       const sel = h("select", { onchange: (e) => { v = it.versions.find((x) => String(x.version_id) === e.target.value) || v; render(); } },
-        it.versions.map((x) => h("option", { value: x.version_id, selected: x === v }, x.name || ("версия " + x.version_id))));
+        it.versions.map((x) => h("option", { value: x.version_id, selected: x === v }, (x.name || ("версия " + x.version_id)) + (x.early_access ? " — ранний доступ (Buzz)" : ""))));
       body.append(sel);
     }
+    if (v.early_access) body.append(h("div", { class: "lb-status err", style: "padding:0" },
+      "Ранний доступ: сейчас только за Buzz" + (v.early_access_ends ? `, бесплатно с ${new Date(v.early_access_ends).toLocaleDateString("ru-RU")}` : "") + (it.versions.some((x) => !x.early_access) ? ". Выберите другую версию." : ".")));
     if (v.trained_words.length) body.append(h("div", { class: "lb-words", title: "Слова-триггеры — добавятся в промпт" }, v.trained_words.slice(0, 8).map((w) => h("span", {}, w))));
     card.append(body);
     const acts = h("div", { class: "lb-actions" });
