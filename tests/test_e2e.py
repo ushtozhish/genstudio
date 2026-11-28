@@ -347,3 +347,28 @@ def test_engine_process_launch(env, monkeypatch):
         assert e.proc is None and e.status == "stopped"
     asyncio.run(main())
     assert (paths.logs_dir() / "engine.log").exists()
+
+
+def test_download_order_and_pending(env):
+    """Сначала качается модель, которой осталось меньше; /api/models/pending показывает докачиваемые."""
+    async def main():
+        async with Ctx() as c:
+            await c.start(env)
+            md = env / "models_order"
+            c.app.dl.pause()  # не качаем по-настоящему — проверяем очередь
+            cat = await c.api("/api/catalog")
+            big = next(x for x in cat["models"] if x["id"] == "wan22_14b")
+            small = next(x for x in cat["models"] if x["id"] == "flux2_klein_4b")
+            r = await c.api("/api/setup/finish", {"models_dir": str(md), "output_dir": str(c.out), "downloads": [
+                {"model_id": big["id"], "variant_id": big["variants"][0]["id"], "extras": []},
+                {"model_id": small["id"], "variant_id": small["variants"][0]["id"], "extras": []}]})
+            order = c.app.dl.order
+            small_files = set(c.app.mm.variant_files(small["id"], small["variants"][0]["id"]))
+            first_big = next(i for i, f in enumerate(order) if f not in small_files)
+            assert all(order.index(f) < first_big for f in small_files if f in order), order
+            p = await c.api("/api/models/pending")
+            ids = [m["id"] for m in p["models"]]
+            assert small["id"] in ids and big["id"] in ids
+            for f in list(c.app.dl.order):
+                c.app.dl.cancel(f)
+    asyncio.run(main())

@@ -221,11 +221,12 @@ function onLive(st) {
   if ($("#screen-models").classList.contains("on")) {
     renderDownloads(st.downloads);
     const sig = st.downloads.items.map((i) => i.file_id + i.status).join("|") + "|" + (st.updates.files ? Object.keys(st.updates.files).length : 0);
-    if (sig !== lastDlSig) { lastDlSig = sig; refreshCatalog(); }
+    if (sig !== lastDlSig) { lastDlSig = sig; refreshCatalog(); loadInstalled(); }
     else updateCatalogProgress(st.downloads);
   } else {
     const sig = st.downloads.items.map((i) => i.file_id + i.status).join("|");
-    if (sig !== lastDlSig) { lastDlSig = sig; if (st.downloads.items.some((i) => i.status === "done")) loadInstalled(); }
+    if (sig !== lastDlSig) { lastDlSig = sig; loadInstalled(); }
+    else if (st.downloads.active || (S.pending && S.pending.length)) refreshPending(false);
   }
   if (st.imports && st.imports.length) renderImportJobs(st.imports);
   if ($("#screen-settings").classList.contains("on")) renderEngineInfo();
@@ -335,6 +336,10 @@ async function loadInstalled() {
     sel.append(h("option", { value: m.id }, m.name + (m.variant_title ? ` — ${m.variant_title}` : "")));
     for (const c of m.custom || []) sel.append(h("option", { value: m.id + "|" + c.id }, `${m.name} · свои веса: ${c.name}`));
   }
+  await refreshPending(true);
+  const ids = new Set(S.installed.map((m) => m.id));
+  if (S.prevInstalled) for (const m of S.installed) if (!S.prevInstalled.has(m.id)) toast(`Модель «${m.name}» готова — её можно выбрать в списке «Модель».`, "ok");
+  S.prevInstalled = ids;
   setVisible($("#noModels"), !S.installed.length);
   setVisible($("#createForm"), !!S.installed.length);
   if (!S.installed.length) return;
@@ -1395,8 +1400,8 @@ async function finishWizard(none) {
   setVisible($("#wizard"), false);
   if (location.hash === "#setup") history.replaceState(null, "", "#create");
   await reloadSettings();
-  if (r.added && r.added.length) { toast("Загрузка моделей началась", "ok"); switchTab("models"); }
-  else switchTab("create");
+  if (r.added && r.added.length) toast("Модели скачиваются в фоне. Уже готовые можно использовать сразу, остальные появятся в списке сами.", "ok");
+  switchTab("create");
 }
 
 // ====================== закрытие окна во время генерации ======================
@@ -1556,3 +1561,40 @@ $("#btnImportOther").onclick = () => {
   const box = document.querySelector('.import-box[data-import="models"]');
   const add = box && box.querySelector("button"); if (add) setTimeout(() => add.click(), 400);
 };
+
+
+// ------------------------------------------------------------------ докачивающиеся модели на вкладке «Создать»
+let pendingBusy = false, pendingLast = 0;
+async function refreshPending(force) {
+  const now = Date.now();
+  if (pendingBusy || (!force && now - pendingLast < 1500)) return;
+  pendingBusy = true; pendingLast = now;
+  let p;
+  try { p = await api("/api/models/pending", undefined, { quiet: true }); } catch (e) { pendingBusy = false; return; }
+  pendingBusy = false;
+  S.pending = p.models || [];
+  // неактивные пункты в выпадающем списке
+  const sel = $("#modelSelect");
+  sel.querySelectorAll("option[data-pending]").forEach((o) => o.remove());
+  const stName = { downloading: "скачивается", queued: "в очереди", paused: "пауза", error: "ошибка загрузки" };
+  for (const m of S.pending) {
+    const o = h("option", { value: "__pending__" + m.id, disabled: true, dataset: { pending: "1" } },
+      `⏳ ${m.name} — ${stName[m.status] || m.status} ${m.pct}%`);
+    sel.append(o);
+  }
+  // полоска прогресса
+  const strip = $("#dlStrip");
+  strip.innerHTML = "";
+  if (!S.pending.length) { setVisible(strip, false); return; }
+  const head = h("div", { class: "dl-head" },
+    h("b", {}, S.installed && S.installed.length ? "Докачиваются модели — можно работать с уже готовыми" : "Модели скачиваются — форма откроется сама, как только первая будет готова"),
+    h("span", { class: "muted small" }, (p.speed ? `${(p.speed / 1048576).toFixed(1)} МБ/с` : "") + (p.eta ? ` · осталось ${fmtDur(p.eta)}` : "")));
+  strip.append(head);
+  for (const m of S.pending) {
+    strip.append(h("div", { class: "dl-row" },
+      h("div", { class: "t" }, h("span", {}, m.name), h("span", { class: "muted" }, `${stName[m.status] || m.status} · ${m.pct}% · ${fmtGB(m.done / 1e9)} из ${fmtGB(m.total / 1e9)}`)),
+      h("div", { class: "bar" }, h("i", { style: `width:${m.pct}%` }))));
+  }
+  strip.append(h("div", {}, h("button", { class: "btn small", onclick: () => switchTab("models") }, "Подробнее о загрузках")));
+  setVisible(strip, true);
+}

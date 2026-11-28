@@ -265,6 +265,16 @@ class ModelManager:
             res[fid] = name or Path(rec["path"]).name
         return res
 
+    def file_bytes(self, file_id: str) -> int:
+        f = self.files().get(file_id) or {}
+        size = file_size_bytes(f) if (f.get("size") or f.get("size_gb")) else None
+        if not size and f.get("est_size_gb"):
+            size = int(float(f["est_size_gb"]) * 1e9)
+        return int(size or 5e9)
+
+    def remaining_bytes(self, file_id: str) -> int:
+        return 0 if self.is_installed(file_id) else self.file_bytes(file_id)
+
     def variant_files(self, model_id: str, variant_id: str | None) -> list[str]:
         v = self.variant(model_id, variant_id)
         return list(v.get("files") or []) if v else []

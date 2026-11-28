@@ -700,15 +700,25 @@ def build_app(state: App) -> web.Application:
         out = b.get("output_dir") or str(S.cfg.output_dir)
         Path(out).mkdir(parents=True, exist_ok=True)
         sel = dict(S.cfg.get("selected_variants") or {})
-        fids: list[str] = []
+        # Порядок загрузки: сначала модели, которым осталось докачать меньше всего, — первая
+        # становится доступной как можно раньше; у каждой модели основные файлы раньше дополнений.
+        groups: list[tuple[float, list[str]]] = []
         for d in b.get("downloads") or []:
+            base: list[str] = []
             if d.get("variant_id"):
                 sel[d["model_id"]] = d["variant_id"]
-                fids += S.mm.variant_files(d["model_id"], d["variant_id"])
+                base = S.mm.variant_files(d["model_id"], d["variant_id"])
             model = S.mm.model(d["model_id"]) or {}
+            extra: list[str] = []
             for ex in model.get("extras") or []:
                 if ex.get("id") in (d.get("extras") or []):
-                    fids += ex.get("files") or []
+                    extra += ex.get("files") or []
+            need = sum(S.mm.remaining_bytes(f) for f in base)
+            groups.append((need, base))
+            if extra:
+                groups.append((need + sum(S.mm.remaining_bytes(f) for f in extra) + 1, extra))
+        groups.sort(key=lambda g: g[0])
+        fids: list[str] = [f for _, g in groups for f in g]
         S.cfg.update({"models_dir": str(Path(md).resolve()), "output_dir": str(Path(out).resolve()),
                       "selected_variants": sel, "setup_done": True})
         S.force_setup = False
@@ -969,6 +979,39 @@ def build_app(state: App) -> web.Application:
         S.paths_changed()
         S.notify()
         return ok({"found": found, "installed_count": len(inst)})
+
+    @r.get("/api/models/pending")
+    async def models_pending(request):
+        """Модели, которые сейчас докачиваются: для выпадающего списка «Создать» и полоски прогресса."""
+        st = S.dl.status()
+        items = {i["file_id"]: i for i in st["items"]}
+        active = {f for f, i in items.items() if i["status"] in ("queued", "downloading", "paused", "error")}
+        res = []
+        if active:
+            for m in S.mm.catalog().get("models", []):
+                if S.mm.installed_variant(m["id"]):
+                    continue
+                for v in m.get("variants") or []:
+                    fids = v.get("files") or []
+                    if not fids or not (set(fids) & active):
+                        continue
+                    total = done = 0
+                    for f in fids:
+                        size = S.mm.file_bytes(f)
+                        total += size
+                        if S.mm.is_installed(f):
+                            done += size
+                        elif f in items:
+                            done += items[f]["done"] or 0
+                    st_m = "downloading" if any(items.get(f, {}).get("status") == "downloading" for f in fids) else \
+                        "error" if any(items.get(f, {}).get("status") == "error" for f in fids) else \
+                        "paused" if any(items.get(f, {}).get("status") == "paused" for f in fids) else "queued"
+                    res.append({"id": m["id"], "name": m.get("name", m["id"]), "variant": v.get("id"),
+                                "variant_title": v.get("title", ""), "status": st_m,
+                                "pct": round(100 * done / total) if total else 0,
+                                "done": done, "total": total})
+                    break
+        return ok({"models": res, "speed": st["speed"], "eta": st["eta"], "active": st["active"]})
 
     @r.post("/api/translate")
     async def translate(request):

@@ -304,3 +304,12 @@ main { padding: 14px 18px 40px; }
 .trbtns .btn { white-space: normal; text-align: center; height: auto; }
 #langHint, #trStatus { margin-top: 6px; }
 #langHint .btn { margin-left: 6px; }
+
+/* загрузки в фоне на вкладке «Создать» */
+.dl-strip { border: 1px solid var(--line, #333); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; display: grid; gap: 8px; }
+.dl-strip .dl-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; align-items: center; }
+.dl-strip .dl-row { display: grid; gap: 4px; }
+.dl-strip .dl-row .t { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; font-size: 13px; }
+.dl-strip .bar { height: 6px; border-radius: 3px; background: rgba(127,127,127,.25); overflow: hidden; }
+.dl-strip .bar > i { display: block; height: 100%; background: var(--accent, #6aa0ff); transition: width .4s; }
+select option:disabled { color: #888; }
