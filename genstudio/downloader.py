@@ -338,7 +338,7 @@ class Downloader:
             if r.status in (401, 403):
                 if it.custom:
                     raise PermissionError("Эту LoRA Civitai отдаёт только с ключом. Создайте бесплатный ключ на civitai.com → "
-                                          "аватар → Settings → API Keys и вставьте его в GenStudio: «Настройки» → «Ключ Civitai».")
+                                          "аватар → шестерёнка → Security & Apps → API Keys; вставьте его в GenStudio: «Настройки» → «Ключ Civitai». Для LoRA 18+ включите также показ взрослого контента: шестерёнка → Content & Browsing.")
                 raise PermissionError("Доступ к файлу закрыт: примите лицензию на странице модели и укажите токен Hugging Face")
             ctype = r.headers.get("Content-Type", "")
             if it.custom and ("text/html" in ctype or "application/json" in ctype):
