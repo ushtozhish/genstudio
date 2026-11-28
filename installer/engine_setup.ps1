@@ -76,6 +76,14 @@ function Say([string]$text) {
     if ($script:Label) { $script:Label.Text = $text; Pump }
 }
 
+# Строка состояния над полосой прогресса установщика: обновляется на месте, без новых строк в «Деталях».
+function Status([string]$text) {
+    if ($script:NsisStatus -ne [IntPtr]::Zero) {
+        try { [void][GenStudio.Win32]::SetWindowTextW($script:NsisStatus, $text) } catch { }
+    } elseif ($script:Label) { $script:Label.Text = $text; Pump }
+    else { try { [Console]::Out.WriteLine($text); [Console]::Out.Flush() } catch { } }
+}
+
 function Pump {
     if ($script:Form) {
         [System.Windows.Forms.Application]::DoEvents()
@@ -133,21 +141,29 @@ function Close-Gui([string]$final, [bool]$ok) {
 }
 $script:Done = $false
 $script:NsisBar = [IntPtr]::Zero
+$script:NsisStatus = [IntPtr]::Zero
 if ($ProgressHwnd -ne 0) {
     try {
         Add-Type -Namespace GenStudio -Name Win32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int id);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetWindowTextW(IntPtr hWnd, string text);
 '@
         $h = [IntPtr]$ProgressHwnd
         if ([GenStudio.Win32]::IsWindow($h)) {
             $script:NsisBar = $h
             [void][GenStudio.Win32]::SendMessage($h, 0x406, [IntPtr]::Zero, [IntPtr]30000)  # PBM_SETRANGE32
+            # надпись над полосой (элемент 1006 того же диалога)
+            $dlg = [GenStudio.Win32]::GetParent($h)
+            if ($dlg -ne [IntPtr]::Zero) { $script:NsisStatus = [GenStudio.Win32]::GetDlgItem($dlg, 1006) }
         }
     } catch { $script:NsisBar = [IntPtr]::Zero }
 }
 
-function Format-MB([double]$bytes) { return ('{0:N0} МБ' -f ($bytes / 1MB)) }
+$script:RuCulture = [Globalization.CultureInfo]::GetCultureInfo('ru-RU')
+function Format-MB([double]$bytes) { return (($bytes / 1MB).ToString('N0', $script:RuCulture) + ' МБ') }
 function Format-Time([double]$sec) {
     if ($sec -lt 0 -or [double]::IsInfinity($sec) -or [double]::IsNaN($sec)) { return '—' }
     $s = [int][Math]::Round($sec)
@@ -443,27 +459,30 @@ function Save-Download([string]$url, [string]$dest, [string]$title) {
                 if ($script:Form -and ($t - $lastGui) -ge 0.15) { $lastGui = $t; Pump }
                 $pct = -1
                 if ($total -gt 0) { $pct = [int][Math]::Floor(100.0 * $have / $total) }
-                if (($pct -ge 0 -and $pct -gt $lastPct -and ($t - $lastPrint) -ge 1.0) -or ($t - $lastPrint) -ge 10) {
+                if (($t - $lastPrint) -ge 0.5) {
                     $speed = 0.0
                     if ($t -gt 0) { $speed = ($have - $startHave) / $t }
                     $eta = -1
                     if ($speed -gt 0 -and $total -gt 0) { $eta = ($total - $have) / $speed }
                     if ($pct -ge 0) {
-                        Say ('Загрузка {0}: {1}% — {2} из {3}, {4:N1} МБ/с, осталось ≈ {5}' -f $title, $pct, (Format-MB $have), (Format-MB $total), ($speed / 1MB), (Format-Time $eta))
+                        Status ('{0}: {1}% · {2} / {3} · {4:N1} МБ/с · ~{5}' -f $title, $pct, (($have / 1MB).ToString('N0', $script:RuCulture)), (Format-MB $total), ($speed / 1MB), (Format-Time $eta))
                         Set-Progress $pct
+                        # в журнал — раз в 10 %
+                        if ([int]($pct / 10) -gt [int]([Math]::Max($lastPct, 0) / 10) -or $lastPct -lt 0) { Write-Log ('загрузка {0}: {1}%' -f $title, $pct) }
                     } else {
-                        Say ('Загрузка {0}: {1}, {2:N1} МБ/с' -f $title, (Format-MB $have), ($speed / 1MB))
+                        Status ('{0}: {1} · {2:N1} МБ/с' -f $title, (Format-MB $have), ($speed / 1MB))
                     }
                     $lastPrint = $t; $lastPct = $pct
                 }
             }
             $fs.Close(); $fs = $null
+            $secs = $sw.Elapsed.TotalSeconds
             $stream.Close(); $stream = $null
             $resp.Close(); $resp = $null
             if ($total -gt 0 -and $have -lt $total) { throw ('соединение оборвалось ({0} из {1})' -f (Format-MB $have), (Format-MB $total)) }
             if ($total -gt 0 -and $have -gt $total) { Remove-Item -LiteralPath $part -Force; throw 'размер файла не совпал — скачиваю заново' }
             Move-Item -LiteralPath $part -Destination $dest -Force
-            Say ('{0}: загружено ({1}).' -f $title, (Format-MB $have))
+            Say ('{0}: загружено {1} за {2}.' -f $title, (Format-MB $have), (Format-Time $secs))
             Set-Progress 100
             return
         } catch [OperationCanceledException] {
@@ -520,8 +539,8 @@ function Invoke-Tool([string]$exe, [string]$arguments, [string]$label, [switch]$
                             $ms = [regex]::Matches($chunk, '(\d{1,3})%')
                             if ($ms.Count -gt 0) {
                                 $pct = [int]$ms[$ms.Count - 1].Groups[1].Value
-                                if ($pct -ge $lastPct + 5 -or ($pct -eq 100 -and $lastPct -ne 100)) {
-                                    Say ('{0}: {1}%' -f $label, $pct); Set-Progress $pct; $lastPct = $pct
+                                if ($pct -ne $lastPct) {
+                                    Status ('{0}: {1}%' -f $label, $pct); Set-Progress $pct; $lastPct = $pct
                                 }
                             }
                             $carry = ''
@@ -784,7 +803,7 @@ function Install-Engine {
             # старые недокачки другого варианта движка больше не нужны
             Get-ChildItem -LiteralPath $dl -Filter '*.part' -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -ne "$archiveName.part" } | Remove-Item -Force -ErrorAction SilentlyContinue
-            Save-Download ("{0}/{1}" -f $BaseUrl.TrimEnd('/'), $archiveName) $archive 'движка ComfyUI'
+            Save-Download ("{0}/{1}" -f $BaseUrl.TrimEnd('/'), $archiveName) $archive 'Движок ComfyUI'
         }
 
         $extract = Join-Path $root '_extract'
@@ -799,7 +818,7 @@ function Install-Engine {
             throw ('Для распаковки движка нужно около 5 ГБ свободного места на диске {0}, свободно {1}.' -f $droot, (Format-MB $free))
         }
         Say 'Распаковка движка (несколько минут)…'
-        $rc = Invoke-Tool $sevenZip ('x "{0}" -o"{1}" -y -bso0 -bsp1 -bse1' -f $archive, $extract) 'Распаковка' -SevenZipProgress
+        $rc = Invoke-Tool $sevenZip ('x "{0}" -o"{1}" -y -bso0 -bsp1 -bse1' -f $archive, $extract) 'Распаковка движка' -SevenZipProgress
         $newEngine = $null
         if (Test-EngineDir $extract) { $newEngine = $extract }
         else {
