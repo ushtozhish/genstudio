@@ -101,7 +101,11 @@ def test_custom_download_flow(env):
             dest2 = env / "models" / "loras" / "civitai" / "locked.safetensors"
             dl.add_custom("civitai:403", f"{base}/api/download/models/403", dest2, "LoRA: locked", None, {})
             assert await wait_for(lambda: dl.items["civitai:403"].status in ("done", "error"), 20)
-            assert "Ключ Civitai" in dl.items["civitai:403"].error
+            assert "не принял ключ" in dl.items["civitai:403"].error and "Unauthorized" in dl.items["civitai:403"].error
+            cfg.set("civitai_token", "")
+            dl.resume("civitai:403")
+            assert await wait_for(lambda: dl.items["civitai:403"].status in ("done", "error") and dl.items["civitai:403"].error, 20)
+            assert "Security & Apps" in dl.items["civitai:403"].error
             # повторно — файл уже есть
             assert dl.add_custom("civitai:101", "x", dest, "t", None, {}).get("exists")
         finally:

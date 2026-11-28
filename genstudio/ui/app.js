@@ -1936,7 +1936,26 @@ async function openLoraBrowser() {
   $("#modal").classList.remove("wide");
 }
 $("#loraFind").onclick = openLoraBrowser;
-$("#setCivitaiSave").onclick = async () => { await api("/api/settings", { civitai_token: $("#setCivitai").value.trim() }); $("#setCivitai").value = ""; toast("Ключ Civitai сохранён", "ok"); renderSettings(); };
+async function checkCivitaiKey() {
+  const info = $("#civitaiInfo"); info.textContent = "Проверяю ключ на Civitai…";
+  try { const r = await api("/api/civitai/check"); info.textContent = r.message; toast(r.message, r.ok ? "ok" : "err"); return r.ok; }
+  catch (e) { info.textContent = "Не удалось проверить ключ"; return false; }
+}
+$("#setCivitaiSave").onclick = async () => {
+  const v = $("#setCivitai").value.trim();
+  if (!v) { toast("Вставьте ключ в поле", "err"); return; }
+  await api("/api/settings", { civitai_token: v }); $("#setCivitai").value = "";
+  await renderSettings();
+  if (await checkCivitaiKey()) {
+    // повторить LoRA, которые упали из-за ключа
+    const st = await api("/api/downloads", undefined, { quiet: true }).catch(() => null);
+    const items = (st && st.items) || [];
+    let n = 0;
+    for (const it of items) if (it.status === "error" && String(it.file_id).startsWith("civitai:")) { await api("/api/downloads/resume", { file_id: it.file_id }).catch(() => null); n++; }
+    if (n) toast(`Перезапущено загрузок LoRA: ${n}`, "ok");
+  }
+};
+$("#setCivitaiCheck").onclick = checkCivitaiKey;
 $("#setCivitaiGet").onclick = () => api("/api/open_url", { url: "https://civitai.com/user/account" });
 $("#setCivitaiNsfw").onchange = (e) => api("/api/settings", { civitai_nsfw: e.target.checked });
 $("#setCivitaiBlur").onchange = (e) => api("/api/settings", { civitai_blur: e.target.checked });

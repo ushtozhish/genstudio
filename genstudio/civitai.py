@@ -109,6 +109,26 @@ class Civitai:
                     raise RuntimeError(f"Civitai ответил {r.status}: {text[:200]}")
                 return json.loads(text)
 
+    async def check_key(self) -> dict:
+        """Проверка ключа: GET /api/v1/me с ключом → имя аккаунта."""
+        tok = (self.cfg.get("civitai_token") or "").strip()
+        if not tok:
+            return {"ok": False, "message": "Ключ не задан."}
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as s:
+            async with s.get(API + "/me", headers=self._headers()) as r:
+                text = await r.text()
+                if r.status in (401, 403):
+                    return {"ok": False, "message": f"Civitai не принял ключ (код {r.status}). Создайте новый ключ и вставьте его заново."}
+                if r.status >= 400:
+                    return {"ok": False, "message": f"Civitai ответил {r.status}: {text[:150]}"}
+                try:
+                    data = json.loads(text)
+                except ValueError:
+                    data = {}
+                name = data.get("username") or data.get("name") or (data.get("user") or {}).get("username") or ""
+                return {"ok": True, "username": name, "message": f"Ключ работает, аккаунт: {name}" if name else "Ключ работает."}
+
     async def base_models(self) -> list[str]:
         if self._enums and time.time() - self._enums_t < 24 * 3600:
             return self._enums

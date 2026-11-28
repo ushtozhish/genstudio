@@ -1029,6 +1029,13 @@ def build_app(state: App) -> web.Application:
         res["blur"] = S.cfg.get("civitai_blur", True)
         return ok(res)
 
+    @r.get("/api/civitai/check")
+    async def civitai_check(request):
+        try:
+            return ok(await S.civitai.check_key())
+        except Exception as e:  # noqa: BLE001
+            return ok({"ok": False, "message": f"Не удалось связаться с Civitai: {e}"})
+
     @r.post("/api/civitai/download")
     async def civitai_download(request):
         b = await body(request)

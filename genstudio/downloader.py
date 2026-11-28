@@ -337,8 +337,19 @@ class Downloader:
                 raise IncompleteError("сервер отклонил докачку, начинаем заново")
             if r.status in (401, 403):
                 if it.custom:
-                    raise PermissionError("Эту LoRA Civitai отдаёт только с ключом. Создайте бесплатный ключ на civitai.com → "
-                                          "аватар → шестерёнка → Security & Apps → API Keys; вставьте его в GenStudio: «Настройки» → «Ключ Civitai». Для LoRA 18+ включите также показ взрослого контента: шестерёнка → Content & Browsing.")
+                    body = ""
+                    try:
+                        body = (await r.text())[:300].replace("\n", " ").strip()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    has_key = bool((self.cfg.get("civitai_token") or "").strip())
+                    if not has_key:
+                        raise PermissionError("Эту LoRA Civitai отдаёт только с ключом. Создайте бесплатный ключ: civitai.com → аватар → "
+                                              "шестерёнка → Security & Apps → API Keys, и вставьте его в GenStudio: «Настройки» → «Ключ Civitai». "
+                                              "Для LoRA 18+ включите также показ взрослого контента: шестерёнка → Content & Browsing.")
+                    raise PermissionError(f"Civitai не принял ключ (код {r.status}" + (f", ответ: {body}" if body else "") + "). "
+                                          "Проверьте ключ кнопкой «Проверить ключ» в «Настройках»; для LoRA 18+ включите на Civitai "
+                                          "показ взрослого контента: шестерёнка → Content & Browsing. Затем нажмите «Продолжить».")
                 raise PermissionError("Доступ к файлу закрыт: примите лицензию на странице модели и укажите токен Hugging Face")
             ctype = r.headers.get("Content-Type", "")
             if it.custom and ("text/html" in ctype or "application/json" in ctype):
