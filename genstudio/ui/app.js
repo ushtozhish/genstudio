@@ -887,7 +887,7 @@ function renderJob(job) {
     S.lastJobId = job.id; S.lastJobStatus = job.status;
     if (job.status === "done" && was && was !== "done") {
       S.doneAt = Date.now();
-      if (!calib && job.outputs && job.outputs.length) { showOutput(job.outputs[0], job.history_id); loadHistory(); toast("Готово за " + fmtClock(job.elapsed), "ok"); }
+      if (!calib && job.outputs && job.outputs.length) { showOutput(job.outputs[0], job.history_id); Promise.resolve(loadHistory()).then(() => renderGenInfo(job.history_id)); toast("Готово за " + fmtClock(job.elapsed), "ok"); }
       if (calib) { toast("Замер скорости завершён — прогноз уточнён", "ok"); renderSettings(); }
       estimate();
     }
@@ -909,6 +909,7 @@ function showOutput(o, hid) {
   st.append(el);
   $("#previewInfo").textContent = o.name;
   $$(".hcard").forEach((c) => c.classList.toggle("sel", c.dataset.id === hid));
+  renderGenInfo(hid);
 }
 $("#pvZoom").onclick = () => S.currentOutput && openLightbox(S.currentOutput);
 $("#pvOpen").onclick = () => S.currentOutput && api("/api/open", { path: S.currentOutput.path, select: true });
@@ -974,7 +975,8 @@ function renderHistory() {
     const p = it.params || {};
     g.append(h("div", { class: "hcard", dataset: { id: it.id } }, th,
       h("div", { class: "hmeta" }, h("div", { class: "pr", title: p.prompt || "" }, p.prompt || "(без промпта)"),
-        h("div", {}, `${it.model_name || it.model_id} · ${p.width}×${p.height}` + (p.frames > 1 ? ` · ${p.frames} к.` : "") + ` · ${fmtDate(it.ts)}`)),
+        h("div", {}, `${it.model_name || it.model_id} · ${p.width}×${p.height}` + (p.frames > 1 ? ` · ${p.frames} к.` : "") + ` · ${fmtDate(it.ts)}`),
+        h("div", { class: "hp" }, `шаги ${p.steps ?? "—"} · CFG ${p.cfg ?? "—"} · seed ${p.seed ?? "—"}` + ((p.loras || []).length ? ` · LoRA ${p.loras.length}` : ""))),
       h("div", { class: "hact" },
         h("button", { class: "btn small", onclick: () => rerun(it), title: "Загрузить эти настройки в форму" }, "Повторить"),
         h("button", { class: "btn small", onclick: () => copyText(String(p.seed)), title: "Скопировать seed" }, "Seed"),
@@ -1002,7 +1004,7 @@ function rerun(it) {
   F.mode = it.mode_id;
   Object.assign(F, { prompt: p.prompt || "", negative: p.negative || "", steps: p.steps || F.steps, cfg: p.cfg ?? F.cfg,
     fps: p.fps || F.fps, seed: p.seed ?? 0, seedRandom: false, loras: (p.loras || []).map((l) => ({ ...l })),
-    width: p.width, height: p.height, preset: "custom" });
+    width: p.width, height: p.height, preset: "custom", teCpu: p.te_device === "cpu" });
   F.orient = p.width === p.height ? "s" : p.width > p.height ? "h" : "v";
   if (p.photo || p.frames === 1) F.photo = true; else { F.photo = false; F.seconds = p.seconds || F.seconds; }
   F.files = { ...(it.files || {}) };
@@ -1974,3 +1976,53 @@ function teCpuDefault() {
 }
 $("#teCpu").addEventListener("change", (e) => { F.teCpu = e.target.checked; saveUi(); });
 setTimeout(() => { if (F.teCpu === null || F.teCpu === undefined) F.teCpu = teCpuDefault(); $("#teCpu").checked = !!F.teCpu; }, 900);
+
+
+// ------------------------------------------------------------------ параметры готового результата
+function genInfoRows(it) {
+  const p = it.params || {};
+  const m = (S.installed || []).find((x) => x.id === it.model_id);
+  const mode = m && (m.modes || []).find((x) => x.id === it.mode_id);
+  const rows = [
+    ["Модель", (it.model_name || it.model_id) + (p.model_file ? " (свои веса)" : "")],
+    ["Режим", (mode && mode.title) || it.mode_id || "—"],
+    ["Размер", `${p.width}×${p.height}`],
+  ];
+  if (p.frames > 1) rows.push(["Длительность", (p.fps ? `${(p.frames / p.fps).toFixed(1)} с · ` : "") + `кадров: ${p.frames}` + (p.fps ? ` · ${p.fps} к/с` : "")]);
+  rows.push(["Шаги", p.steps ?? "—"], ["CFG", p.cfg ?? "—"], ["Seed", p.seed ?? "—"]);
+  for (const k of ["lightx2v", "turbo", "lightning", "quality"]) if (p[k]) rows.push(["Ускорение", k === "quality" ? "качество" : k]);
+  if (p.control_preprocess && p.control_preprocess !== "none") rows.push(["Обработка примера", { pose: "поза", depth: "глубина", canny: "контуры" }[p.control_preprocess] || p.control_preprocess]);
+  if (p.ref_strength != null) rows.push(["Сила примера", p.ref_strength]);
+  if (p.te_device === "cpu") rows.push(["Энкодер", "на процессоре"]);
+  if (it.duration) rows.push(["Время", fmtClock ? fmtClock(it.duration) : it.duration + " с"]);
+  if (it.ts) rows.push(["Создано", fmtDate(it.ts)]);
+  return rows;
+}
+function genInfoText(it) {
+  const p = it.params || {};
+  const lines = [`Промпт: ${p.prompt || ""}`];
+  if (p.negative) lines.push(`Негатив: ${p.negative}`);
+  for (const [k, v] of genInfoRows(it)) lines.push(`${k}: ${v}`);
+  for (const l of p.loras || []) lines.push(`LoRA: ${l.file} (${l.strength})`);
+  return lines.join("\n");
+}
+function renderGenInfo(hid) {
+  const box = $("#genInfo"); if (!box) return;
+  const it = (S.history || []).find((x) => x.id === hid);
+  box.innerHTML = "";
+  if (!it) { setVisible(box, false); return; }
+  const p = it.params || {};
+  box.append(h("div", {}, h("b", { class: "muted small" }, "Промпт"), h("div", { class: "gi-prompt" }, p.prompt || "(без промпта)")));
+  if (p.negative) box.append(h("div", {}, h("b", { class: "muted small" }, "Негативный промпт"), h("div", { class: "gi-neg" }, p.negative)));
+  box.append(h("div", { class: "gi-grid" }, genInfoRows(it).map(([k, v]) => h("div", {}, h("b", {}, k), String(v)))));
+  if ((p.loras || []).length) box.append(h("div", {}, h("b", { class: "muted small" }, "LoRA"), h("div", {}, p.loras.map((l) => {
+    const meta = (S.loras || []).find((x) => x.file === l.file) || {};
+    return `${meta.title || meta.name || l.file} — ${l.strength}`;
+  }).join("; "))));
+  box.append(h("div", { class: "gi-acts" },
+    h("button", { class: "btn small", onclick: () => { copyText(p.prompt || ""); toast("Промпт скопирован", "ok"); } }, "Копировать промпт"),
+    h("button", { class: "btn small", onclick: () => { copyText(String(p.seed)); toast("Seed скопирован", "ok"); } }, "Копировать seed"),
+    h("button", { class: "btn small", onclick: () => { copyText(genInfoText(it)); toast("Все параметры скопированы", "ok"); } }, "Копировать всё"),
+    h("button", { class: "btn small primary", onclick: () => rerun(it), title: "Загрузить промпт и все настройки этой работы в форму (с тем же seed)" }, "Повторить с этими настройками")));
+  setVisible(box, true);
+}

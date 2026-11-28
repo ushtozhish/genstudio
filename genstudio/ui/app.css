@@ -360,3 +360,14 @@ select option:disabled { color: #888; }
 .ref-map .cap { flex-wrap: wrap; }
 #refTool { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #refTool .btn { flex: 0 0 auto; white-space: normal; }
+
+/* параметры готового результата */
+.gen-info { padding: 10px 12px 12px; border-top: 1px solid var(--line); display: grid; gap: 8px; font-size: 13px; }
+.gen-info .gi-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); max-height: 9em; overflow: auto; }
+.gen-info .gi-neg { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); max-height: 5em; overflow: auto; }
+.gen-info .gi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px 10px; }
+.gen-info .gi-grid div { min-width: 0; overflow-wrap: anywhere; }
+.gen-info .gi-grid b { display: block; font-size: 11px; color: var(--muted); font-weight: 500; text-transform: none; }
+.gen-info .gi-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.gen-info .gi-acts .btn { white-space: normal; height: auto; }
+.hmeta .hp { margin-top: 2px; }
