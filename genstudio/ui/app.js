@@ -229,6 +229,7 @@ function onLive(st) {
     else if (st.downloads.active || (S.pending && S.pending.length)) refreshPending(false);
   }
   if (st.imports && st.imports.length) renderImportJobs(st.imports);
+  if (typeof CV !== "undefined" && CV.pending.size) cvWatch(st.downloads.items);
   if ($("#screen-settings").classList.contains("on")) renderEngineInfo();
   const updN = Object.keys((st.updates && st.updates.files) || {}).length;
   const b = $("#tabModelsBadge");
@@ -579,7 +580,8 @@ async function loadLoras() {
   try { S.loras = await api("/api/loras", undefined, { quiet: true }); } catch (e) { S.loras = []; }
   const sel = $("#loraAdd"); sel.innerHTML = "";
   sel.append(h("option", { value: "" }, S.loras.length ? "+ Добавить LoRA…" : "LoRA не найдены"));
-  for (const l of S.loras) sel.append(h("option", { value: l.file }, `${l.name} (${fmtGB(l.size_gb)})`));
+  for (const l of S.loras) sel.append(h("option", { value: l.file }, `${l.title || l.name} (${fmtGB(l.size_gb)})`));
+  renderLoras();
 }
 $("#loraAdd").onchange = (e) => {
   const f = e.target.value; if (!f) return;
@@ -594,9 +596,11 @@ function renderLoras() {
     const rng = h("input", { type: "range", min: "-2", max: "2", step: "0.05", value: l.strength });
     const sync = (v) => { l.strength = Math.round(+v * 100) / 100; num.value = l.strength; rng.value = l.strength; saveUi(); };
     num.oninput = () => sync(num.value); rng.oninput = () => sync(rng.value);
-    box.append(h("div", { class: "lora-item" }, h("div", { class: "nm" }, l.file),
+    const meta = (S.loras || []).find((x) => x.file === l.file) || {};
+    box.append(h("div", { class: "lora-item" }, h("div", { class: "nm", title: l.file }, meta.title || meta.name || l.file),
       h("button", { class: "btn small", onclick: () => { F.loras = F.loras.filter((x) => x !== l); renderLoras(); saveUi(); } }, "Убрать"),
-      h("div", { class: "sl" }, h("span", { class: "muted small" }, "Сила"), rng, num)));
+      h("div", { class: "sl" }, h("span", { class: "muted small" }, "Сила"), rng, num),
+      meta.trained_words && meta.trained_words.length ? h("div", { class: "words muted" }, "Слова-триггеры: " + meta.trained_words.join(", ")) : null));
   }
   $("#loraCount").textContent = F.loras.length ? `(${F.loras.length})` : "";
 }
@@ -1170,6 +1174,9 @@ async function renderSettings() {
   $("#setOutFree").textContent = s.output_free_gb !== null ? `Свободно: ${fmtGB(s.output_free_gb)}` : "";
   $("#setCatalogUrl").value = s.catalog_url || "";
   $("#tokenInfo").textContent = s.hf_token_set ? "Токен сохранён." : "Токен не задан.";
+  $("#civitaiInfo").textContent = s.civitai_token_set ? "Ключ Civitai сохранён." : "Ключ не задан — большинство LoRA скачиваются и без него.";
+  $("#setCivitaiNsfw").checked = s.civitai_nsfw !== false;
+  $("#setCivitaiBlur").checked = s.civitai_blur !== false;
   const ad = $("#attachedDirs"); ad.innerHTML = "";
   const types = (S.boot && S.boot.type_titles) || {};
   for (const [t, list] of Object.entries(s.attached_dirs || {})) for (const p of list) {
@@ -1598,3 +1605,148 @@ async function refreshPending(force) {
   strip.append(h("div", {}, h("button", { class: "btn small", onclick: () => switchTab("models") }, "Подробнее о загрузках")));
   setVisible(strip, true);
 }
+
+
+// ====================== поиск LoRA на Civitai ======================
+var CV = { pending: new Map(), cursor: null, model: null, busy: false, items: [] };
+const CV_STATUS = { queued: "в очереди", downloading: "скачивается", paused: "пауза", error: "ошибка", done: "готово" };
+function addTriggerWords(words) {
+  if (!words || !words.length) return;
+  const el = $("#prompt");
+  const cur = el.value;
+  const low = cur.toLowerCase();
+  const add = words.filter((w) => !low.includes(w.toLowerCase()));
+  if (!add.length) return;
+  const text = cur.trim() ? cur.replace(/\s*$/, "") + ", " + add.join(", ") : add.join(", ");
+  setFieldText(el, text);
+}
+function attachLora(fileName, words, title) {
+  const l = (S.loras || []).find((x) => x.path && (x.path.replace(/\\/g, "/").toLowerCase().endsWith("/" + fileName.toLowerCase())));
+  if (!l) return false;
+  if (!F.loras.find((x) => x.file === l.file)) F.loras.push({ file: l.file, strength: 1.0 });
+  renderLoras(); saveUi();
+  const wrap = $("#loraWrap"); if (wrap) wrap.open = true;
+  if (CV.addWords !== false) addTriggerWords(words);
+  toast(`LoRA «${title || l.title || l.name}» подключена` + (words && words.length && CV.addWords !== false ? ", слова-триггеры добавлены в промпт" : ""), "ok");
+  return true;
+}
+async function cvWatch(items) {
+  for (const [fid, p] of CV.pending) {
+    const it = items.find((i) => i.file_id === fid);
+    if (!it) continue;
+    p.status = it.status; p.percent = it.percent; p.error = it.error;
+    if (it.status === "done") {
+      CV.pending.delete(fid);
+      await loadLoras();
+      attachLora(p.file, p.words, p.title);
+    } else if (it.status === "error") {
+      CV.pending.delete(fid);
+      toast(`LoRA «${p.title}»: ${it.error}`, "err");
+    }
+    cvUpdateCard(fid, p);
+  }
+}
+function cvUpdateCard(fid, p) {
+  const st = document.querySelector(`[data-lbfid="${fid}"]`);
+  if (!st) return;
+  if (p.status === "error") { st.className = "lb-status err"; st.textContent = p.error || "ошибка"; return; }
+  st.className = "lb-status muted";
+  st.textContent = p.status === "done" ? "Скачана и подключена ✓" : `${CV_STATUS[p.status] || p.status}${p.percent != null ? " · " + Math.round(p.percent) + "%" : ""}`;
+}
+function cvPreview(v, blurOn) {
+  const img = (v.images || [])[0];
+  const box = h("div", { class: "lb-prev" + (img && img.nsfw && blurOn ? " blur" : "") });
+  if (!img) { box.append(h("div", { class: "muted small", style: "padding:12px" }, "без превью")); return box; }
+  const isVid = img.type === "video" || /\.(mp4|webm)(\?|$)/i.test(img.url);
+  box.append(isVid ? h("video", { src: img.url, muted: true, loop: true, autoplay: true, playsinline: true, preload: "metadata" })
+                   : h("img", { src: img.url, loading: "lazy", alt: "" }));
+  if (img.nsfw) box.append(h("span", { class: "tag18" }, "18+"));
+  box.onclick = () => box.classList.toggle("blur");
+  return box;
+}
+function cvCard(it, blurOn) {
+  let v = it.versions[0];
+  const card = h("div", { class: "lb-card" });
+  const render = () => {
+    card.innerHTML = "";
+    const fid = "civitai:" + v.version_id;
+    const pend = CV.pending.get(fid);
+    card.append(cvPreview(v, blurOn));
+    const body = h("div", { class: "lb-body" },
+      h("div", { class: "nm" }, it.name),
+      h("div", { class: "muted small" }, [it.creator ? "автор " + it.creator : "", v.base, v.size_mb ? v.size_mb + " МБ" : "", "↓ " + (it.downloads || 0).toLocaleString("ru-RU")].filter(Boolean).join(" · ")));
+    if (it.versions.length > 1) {
+      const sel = h("select", { onchange: (e) => { v = it.versions.find((x) => String(x.version_id) === e.target.value) || v; render(); } },
+        it.versions.map((x) => h("option", { value: x.version_id, selected: x === v }, x.name || ("версия " + x.version_id))));
+      body.append(sel);
+    }
+    if (v.trained_words.length) body.append(h("div", { class: "lb-words", title: "Слова-триггеры — добавятся в промпт" }, v.trained_words.slice(0, 8).map((w) => h("span", {}, w))));
+    card.append(body);
+    const acts = h("div", { class: "lb-actions" });
+    if (v.installed) {
+      acts.append(h("button", { class: "btn small primary", onclick: async () => { await loadLoras(); if (!attachLora(v.file, v.trained_words, it.name)) toast("Файл не найден в папке loras — нажмите «Обновить список»", "err"); } }, "Подключить (уже скачана)"));
+    } else {
+      acts.append(h("button", { class: "btn small primary", disabled: !!pend, onclick: async (e) => {
+        e.target.disabled = true;
+        try {
+          const r = await api("/api/civitai/download", { model_id: CV.model.id, model: { name: it.name, page: it.page, creator: it.creator }, version: v });
+          if (r.exists) { await loadLoras(); attachLora(v.file, v.trained_words, it.name); v.installed = true; render(); return; }
+          CV.pending.set(fid, { file: v.file, words: v.trained_words, title: it.name, status: "queued" });
+          cvUpdateCard(fid, CV.pending.get(fid));
+        } catch (err) { e.target.disabled = false; }
+      } }, "Скачать и подключить"));
+    }
+    acts.append(h("button", { class: "btn small", onclick: () => api("/api/open_url", { url: it.page }) }, "Страница"));
+    card.append(acts);
+    const st = h("div", { class: "lb-status muted", dataset: { lbfid: fid } }, "");
+    card.append(st);
+    if (pend) cvUpdateCard(fid, pend);
+  };
+  render();
+  return card;
+}
+async function cvSearch(reset) {
+  if (CV.busy) return;
+  CV.busy = true;
+  const grid = $("#lbGrid"), more = $("#lbMore"), note = $("#lbNote");
+  if (reset) { grid.innerHTML = ""; CV.cursor = null; }
+  note.textContent = "Ищу на Civitai…";
+  const q = new URLSearchParams({ model_id: CV.model.id, query: $("#lbQuery").value.trim(), sort: $("#lbSort").value, period: $("#lbPeriod").value });
+  if (CV.cursor) q.set("cursor", CV.cursor);
+  try {
+    const r = await api("/api/civitai/search?" + q.toString());
+    CV.cursor = r.next;
+    for (const it of r.items) grid.append(cvCard(it, r.blur));
+    note.textContent = r.note || (grid.children.length ? `Для: ${r.bases.join(", ")}` : "Ничего не найдено — попробуйте другой запрос или период «За всё время».");
+    setVisible(more, !!r.next && r.items.length > 0);
+  } catch (e) { note.textContent = "Civitai недоступен. Проверьте интернет и попробуйте ещё раз."; }
+  finally { CV.busy = false; }
+}
+async function openLoraBrowser() {
+  const m = curModel();
+  if (!m) { toast("Сначала выберите модель", "err"); return; }
+  CV.model = m;
+  const addWords = h("input", { type: "checkbox", checked: CV.addWords !== false, onchange: (e) => { CV.addWords = e.target.checked; } });
+  const body = h("div", {},
+    h("div", { class: "lb-controls" },
+      h("input", { type: "search", id: "lbQuery", placeholder: "Поиск: стиль, персонаж, движение камеры…", onkeydown: (e) => { if (e.key === "Enter") cvSearch(true); } }),
+      h("select", { id: "lbSort" }, h("option", { value: "popular" }, "Популярные"), h("option", { value: "rated" }, "Лучший рейтинг"), h("option", { value: "liked" }, "Больше лайков"), h("option", { value: "new" }, "Новые")),
+      h("select", { id: "lbPeriod" }, h("option", { value: "AllTime" }, "За всё время"), h("option", { value: "Year" }, "За год"), h("option", { value: "Month" }, "За месяц"), h("option", { value: "Week" }, "За неделю")),
+      h("button", { class: "btn primary", onclick: () => cvSearch(true) }, "Искать")),
+    h("label", { class: "check" }, addWords, " Добавлять слова-триггеры в промпт при подключении"),
+    h("div", { class: "muted small", id: "lbNote", style: "margin:6px 0 10px" }, ""),
+    h("div", { class: "lb-grid", id: "lbGrid" }),
+    h("div", { style: "text-align:center;margin-top:12px" }, h("button", { class: "btn hidden", id: "lbMore", onclick: () => cvSearch(false) }, "Показать ещё")));
+  $("#modal").classList.add("wide");
+  const p = modal(`LoRA с Civitai для «${m.name}»`, body, [{ text: "Готово", value: true, cls: "primary" }]);
+  $("#lbSort").onchange = () => cvSearch(true);
+  $("#lbPeriod").onchange = () => cvSearch(true);
+  cvSearch(true);
+  await p;
+  $("#modal").classList.remove("wide");
+}
+$("#loraFind").onclick = openLoraBrowser;
+$("#setCivitaiSave").onclick = async () => { await api("/api/settings", { civitai_token: $("#setCivitai").value.trim() }); $("#setCivitai").value = ""; toast("Ключ Civitai сохранён", "ok"); renderSettings(); };
+$("#setCivitaiGet").onclick = () => api("/api/open_url", { url: "https://civitai.com/user/account" });
+$("#setCivitaiNsfw").onchange = (e) => api("/api/settings", { civitai_nsfw: e.target.checked });
+$("#setCivitaiBlur").onchange = (e) => api("/api/settings", { civitai_blur: e.target.checked });

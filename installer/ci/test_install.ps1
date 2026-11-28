@@ -219,6 +219,20 @@ try {
         Check ($sec -lt 20) 'повторный перевод быстрый (модель уже загружена)'
     }
 
+    # ------------------------------------------------------------ 6a2. поиск LoRA на Civitai (живой API)
+    if ($apiReady) {
+        Step 'Поиск LoRA на Civitai для Wan 2.2 5B и SDXL'
+        foreach ($mid in @('wan22_ti2v_5b', 'sdxl', 'flux2_klein_4b')) {
+            $cv = $null
+            try { $cv = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/civitai/search?model_id=$mid&sort=popular" -TimeoutSec 90 } catch { Write-Host "       $mid : $($_.Exception.Message)" }
+            if ($cv -and $cv.ok) {
+                $n = @($cv.data.items).Count
+                Write-Host ("       {0}: базовые модели Civitai = [{1}], найдено LoRA: {2}{3}" -f $mid, ($cv.data.bases -join ', '), $n, $(if ($n) { ', первая: ' + $cv.data.items[0].name } else { '' }))
+                if ($mid -ne 'flux2_klein_4b') { Check ($n -gt 0) "Civitai отдаёт LoRA для $mid" }
+            } else { Check $false "поиск Civitai для $mid" }
+        }
+    }
+
     # ------------------------------------------------------------ 6b. окно приложения (GUI) не зависает
     Step 'Запуск окна GenStudio (мастер настройки) и проверка, что оно отвечает'
     if (-not $procs[1].HasExited) { Stop-Process -Id $procs[1].Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }

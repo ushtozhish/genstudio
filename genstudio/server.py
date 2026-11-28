@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import hashlib
 import json
 import logging
@@ -68,6 +69,13 @@ class App:
         self.version_counter = 0
         self.dl = Downloader(self.cfg, self.mm, self.notify)
         self.dl.on_installed = lambda fid: self.notify()
+        from .civitai import Civitai, write_sidecar
+        self.civitai = Civitai(self.cfg)
+
+        def _lora_done(it):
+            write_sidecar(it.dest, dict(it.info, file=it.dest.name))
+            self.notify()
+        self.dl.on_custom_done = _lora_done
         self.imp = Importer(self.cfg, self.mm, self.notify, self.paths_changed)
         self.upd = Updater(self.cfg, self.mm, self.notify)
         self.gen = Generator(self.cfg, self.mm, self.engine, self.history, self.hw, self.notify)
@@ -614,7 +622,9 @@ def build_app(state: App) -> web.Application:
         c = S.cfg.snapshot()
         md = c.get("models_dir") or ""
         return {"models_dir": md, "output_dir": str(S.cfg.output_dir), "catalog_url": c.get("catalog_url", ""),
-                "hf_token_set": bool(c.get("hf_token")), "extra_model_dirs": c.get("extra_model_dirs", []),
+                "hf_token_set": bool(c.get("hf_token")),
+                "civitai_token_set": bool(c.get("civitai_token")),
+                "civitai_nsfw": c.get("civitai_nsfw", True), "civitai_blur": c.get("civitai_blur", True), "extra_model_dirs": c.get("extra_model_dirs", []),
                 "attached_dirs": c.get("attached_dirs", {}), "engine_args": c.get("engine_args", []),
                 "models_free_gb": hardware.free_space_gb(md) if md else None,
                 "output_free_gb": hardware.free_space_gb(S.cfg.output_dir),
@@ -646,6 +656,12 @@ def build_app(state: App) -> web.Application:
             upd["catalog_url"] = str(b["catalog_url"] or "").strip()
         if "hf_token" in b:
             upd["hf_token"] = str(b["hf_token"] or "").strip()
+        if "civitai_token" in b:
+            upd["civitai_token"] = str(b["civitai_token"] or "").strip()
+        if "civitai_nsfw" in b:
+            upd["civitai_nsfw"] = bool(b["civitai_nsfw"])
+        if "civitai_blur" in b:
+            upd["civitai_blur"] = bool(b["civitai_blur"])
         if "engine_args" in b and isinstance(b["engine_args"], list):
             upd["engine_args"] = [str(x) for x in b["engine_args"] if str(x).strip()]
             restart = True
@@ -979,6 +995,52 @@ def build_app(state: App) -> web.Application:
         S.paths_changed()
         S.notify()
         return ok({"found": found, "installed_count": len(inst)})
+
+    @r.get("/api/civitai/search")
+    async def civitai_search(request):
+        q = request.query
+        model_id = q.get("model_id") or ""
+        try:
+            res = await S.civitai.search(model_id, q.get("query", ""), q.get("sort", "popular"),
+                                         q.get("period", "AllTime"), q.get("cursor", ""),
+                                         nsfw=S.cfg.get("civitai_nsfw", True))
+        except Exception as e:  # noqa: BLE001
+            return err(f"Не удалось связаться с Civitai: {e}", 502)
+        have = {Path(x["path"]).name.lower() for x in S.mm.list_loras()}
+        dl = {i["file_id"]: i for i in S.dl.status()["items"]}
+        for it in res["items"]:
+            for v in it["versions"]:
+                v["installed"] = str(v["file"]).lower() in have
+                d = dl.get(f"civitai:{v['version_id']}")
+                v["download"] = {"status": d["status"], "percent": d["percent"], "error": d["error"]} if d else None
+        res["blur"] = S.cfg.get("civitai_blur", True)
+        return ok(res)
+
+    @r.post("/api/civitai/download")
+    async def civitai_download(request):
+        b = await body(request)
+        m, v = b.get("model") or {}, b.get("version") or {}
+        if not v.get("version_id") or not v.get("file"):
+            return err("Нет данных о версии LoRA")
+        md = S.cfg.models_dir
+        if not md:
+            return err("Сначала выберите папку моделей (Настройки)")
+        safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(v["file"])).strip() or f"lora_{v['version_id']}.safetensors"
+        dest = Path(md) / "loras" / "civitai" / safe
+        info = {"source": "civitai", "for_model": b.get("model_id") or "", "name": m.get("name") or safe,
+                "version": v.get("name") or "", "base": v.get("base") or "", "trained_words": v.get("trained_words") or [],
+                "page": m.get("page") or "", "creator": m.get("creator") or "", "version_id": v["version_id"],
+                "sha256": v.get("sha256") or "", "preview": ((v.get("images") or [{}])[0] or {}).get("url") or ""}
+        approx = int(float(v.get("size_mb") or 0) * 1024 * 1024) or None
+        res = S.dl.add_custom(f"civitai:{v['version_id']}", v.get("download_url") or
+                              f"https://civitai.com/api/download/models/{v['version_id']}",
+                              dest, f"LoRA: {info['name']}", approx, info)
+        if res.get("exists"):
+            from .civitai import write_sidecar, read_sidecar
+            if not read_sidecar(dest):
+                write_sidecar(dest, dict(info, file=dest.name))
+        S.notify()
+        return ok({**res, "file": f"civitai/{safe}"})
 
     @r.get("/api/models/pending")
     async def models_pending(request):

@@ -7,6 +7,7 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -34,6 +35,8 @@ class Item:
         self.speed = 0.0
         self.eta: float | None = None
         self.meta: dict[str, Any] = {}
+        self.custom = False
+        self.info: dict[str, Any] = {}
         self.task: asyncio.Task | None = None
         self.retries = 0
 
@@ -57,6 +60,7 @@ class Downloader:
         self._wake = asyncio.Event()
         self._runner: asyncio.Task | None = None
         self.on_installed: Callable[[str], None] | None = None
+        self.on_custom_done: Callable[[Item], None] | None = None
 
     # ---------- жизненный цикл ----------
     async def start(self) -> None:
@@ -65,8 +69,14 @@ class Downloader:
         self._runner = asyncio.create_task(self._run())
         paused = set(self.cfg.get("paused") or [])
         queue = [f for f in (self.cfg.get("download_queue") or []) if not self.mm.is_installed(f)]
-        if queue:
-            self.add(queue, paused=paused)
+        custom = self.cfg.get("custom_downloads") or {}
+        cat_q = [f for f in queue if f not in custom]
+        if cat_q:
+            self.add(cat_q, paused=paused)
+        for fid, c in custom.items():
+            if fid in queue:
+                self.add_custom(fid, c["url"], Path(c["dest"]), c.get("title") or fid, c.get("approx"),
+                                c.get("info") or {}, paused=fid in paused)
 
     async def stop(self) -> None:
         for it in self.items.values():
@@ -81,7 +91,49 @@ class Downloader:
     def _persist(self) -> None:
         q = [f for f in self.order if self.items[f].status in ("queued", "downloading", "paused", "error")]
         p = [f for f in q if self.items[f].status == "paused"]
-        self.cfg.update({"download_queue": q, "paused": p})
+        custom = {f: {"url": self.items[f].url, "dest": str(self.items[f].dest), "title": self.items[f].title,
+                      "approx": self.items[f].total, "info": self.items[f].info}
+                  for f in q if self.items[f].custom}
+        self.cfg.update({"download_queue": q, "paused": p, "custom_downloads": custom})
+
+    def add_custom(self, fid: str, url: str, dest: Path, title: str, approx_size: int | None,
+                   info: dict | None = None, paused: bool = False) -> dict:
+        """Загрузка не из каталога (LoRA с Civitai): точный размер берётся из ответа сервера."""
+        if dest.exists():
+            return {"added": [], "skipped": [fid], "exists": True}
+        if fid in self.items and self.items[fid].status in ("queued", "downloading"):
+            return {"added": [], "skipped": [fid]}
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        it = Item(fid, url, dest, None, title)
+        it.total = approx_size
+        it.custom = True
+        it.info = info or {}
+        it.status = "paused" if paused else "queued"
+        self.items[fid] = it
+        if fid not in self.order:
+            self.order.append(fid)
+        self._persist()
+        self._wake.set()
+        self._changed()
+        return {"added": [fid], "skipped": []}
+
+    def _token_for(self, url: str) -> str:
+        host = (urlparse(url).hostname or "").lower()
+        if host == "civitai.com" or host.endswith(".civitai.com"):
+            return ""
+        return self.cfg.get("hf_token") or ""
+
+    def _headers_for(self, url: str) -> dict:
+        return netutil.headers_for(url, self._token_for(url))
+
+    def _auth_url(self, url: str) -> str:
+        """Ключ Civitai — параметром ?token= (так рекомендует Civitai): заголовок Authorization
+        мог бы уйти при перенаправлении на хранилище файлов и сломать подписанную ссылку."""
+        host = (urlparse(url).hostname or "").lower()
+        tok = (self.cfg.get("civitai_token") or "").strip()
+        if tok and (host == "civitai.com" or host.endswith(".civitai.com")) and "token=" not in url:
+            return url + ("&" if "?" in url else "?") + "token=" + tok
+        return url
 
     def _changed(self) -> None:
         try:
@@ -203,11 +255,11 @@ class Downloader:
         """HEAD без редиректа (заголовки HF), затем при необходимости — с редиректом."""
         assert self.session
         token = self.cfg.get("hf_token") or ""
-        async with self.session.head(url, headers=netutil.headers_for(url, token), allow_redirects=False) as r:
+        async with self.session.head(url, headers=self._headers_for(url), allow_redirects=False) as r:
             meta = netutil.remote_meta(r.headers, r.status)
             status = r.status
         if status in (301, 302, 303, 307, 308) and meta.get("size") is None:
-            async with self.session.head(url, headers=netutil.headers_for(url, token), allow_redirects=True) as r2:
+            async with self.session.head(url, headers=self._headers_for(url), allow_redirects=True) as r2:
                 m2 = netutil.remote_meta(r2.headers, r2.status)
                 status = r2.status
                 for k, v in m2.items():
@@ -255,6 +307,8 @@ class Downloader:
             self._wake.set()
 
     async def _attempt(self, it: Item, token: str) -> None:
+        if not it.meta and it.custom:
+            it.meta = {"custom": True}  # Civitai не отвечает на HEAD — размер узнаём из ответа на GET
         if not it.meta:
             it.meta = await self.head(it.url)
             if it.meta.get("size"):
@@ -271,10 +325,10 @@ class Downloader:
         if it.expected and start == it.expected:
             self._finalize(it)
             return
-        headers = netutil.headers_for(it.url, token)
+        headers = self._headers_for(it.url)
         if start:
             headers["Range"] = f"bytes={start}-"
-        async with self.session.get(it.url, headers=headers, allow_redirects=True) as r:
+        async with self.session.get(self._auth_url(it.url), headers=headers, allow_redirects=True) as r:
             if r.status == 416:
                 if it.expected and start == it.expected:
                     self._finalize(it)
@@ -282,7 +336,14 @@ class Downloader:
                 it.part.unlink(missing_ok=True)
                 raise IncompleteError("сервер отклонил докачку, начинаем заново")
             if r.status in (401, 403):
+                if it.custom:
+                    raise PermissionError("Эту LoRA Civitai отдаёт только с ключом. Создайте бесплатный ключ на civitai.com → "
+                                          "аватар → Settings → API Keys и вставьте его в GenStudio: «Настройки» → «Ключ Civitai».")
                 raise PermissionError("Доступ к файлу закрыт: примите лицензию на странице модели и укажите токен Hugging Face")
+            ctype = r.headers.get("Content-Type", "")
+            if it.custom and ("text/html" in ctype or "application/json" in ctype):
+                body = (await r.text())[:300]
+                raise PermissionError("Civitai не отдал файл (нужен вход или ключ): " + body.replace("\n", " "))
             if r.status >= 400:
                 raise RuntimeError(f"Сервер ответил {r.status}")
             mode = "ab"
@@ -320,9 +381,16 @@ class Downloader:
         it.done = it.total = it.dest.stat().st_size
         it.status = "done"
         it.speed, it.eta = 0, 0
-        self.mm.mark_installed(it.file_id, it.dest, "download",
-                               {"etag": it.meta.get("etag"), "commit": it.meta.get("commit"),
-                                "size": it.done, "url": it.url})
+        if it.custom:
+            if self.on_custom_done:
+                try:
+                    self.on_custom_done(it)
+                except Exception:  # noqa: BLE001
+                    log.exception("после загрузки %s", it.file_id)
+        else:
+            self.mm.mark_installed(it.file_id, it.dest, "download",
+                                   {"etag": it.meta.get("etag"), "commit": it.meta.get("commit"),
+                                    "size": it.done, "url": it.url})
         self._persist()
         if self.on_installed:
             try:

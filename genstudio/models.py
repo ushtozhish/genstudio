@@ -510,8 +510,15 @@ class ModelManager:
                         size = full.stat().st_size
                     except OSError:
                         size = 0
-                    res.append({"file": rel, "name": Path(fn).stem, "path": str(full),
-                                "size_gb": round(size / GB, 2)})
+                    item = {"file": rel, "name": Path(fn).stem, "path": str(full),
+                            "size_gb": round(size / GB, 2)}
+                    from .civitai import read_sidecar
+                    info = read_sidecar(full)
+                    if info:
+                        item.update({"title": info.get("name") or item["name"], "trained_words": info.get("trained_words") or [],
+                                     "for_model": info.get("for_model") or "", "base": info.get("base") or "",
+                                     "page": info.get("page") or "", "preview": info.get("preview") or ""})
+                    res.append(item)
         res.sort(key=lambda x: x["name"].lower())
         return res
 

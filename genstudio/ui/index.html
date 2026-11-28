@@ -110,10 +110,11 @@
             <summary>LoRA <span class="muted" id="loraCount"></span></summary>
             <div id="loraList"></div>
             <div class="row gap wrap mt">
+              <button class="btn small primary" id="loraFind">Найти LoRA на Civitai</button>
               <select id="loraAdd"><option value="">+ Добавить LoRA…</option></select>
               <button class="btn small" id="loraRefresh">Обновить список</button>
             </div>
-            <div class="muted small mt">LoRA ищутся в папках loras/ всех подключённых папок моделей.</div>
+            <div class="muted small mt">«Найти LoRA» — каталог Civitai для выбранной модели: одна кнопка скачивает LoRA, подключает её и добавляет слова-триггеры в промпт. Свои файлы ищутся в папках loras/.</div>
           </details>
           <details class="field" id="advWrap">
             <summary>Дополнительно: шаги, CFG, seed</summary>
@@ -291,6 +292,13 @@
           <label>Токен Hugging Face <span class="muted">(нужен только для закрытых моделей)</span></label>
           <div class="row gap wrap"><input type="password" id="setToken" class="grow" placeholder="hf_…"><button class="btn" id="setTokenSave">Сохранить</button></div>
           <div class="muted small" id="tokenInfo"></div>
+        </div>
+        <div class="field">
+          <label>Ключ Civitai <span class="muted">(нужен только для LoRA, которые Civitai отдаёт после входа)</span></label>
+          <div class="row gap wrap"><input type="password" id="setCivitai" class="grow" placeholder="ключ из civitai.com → Settings → API Keys"><button class="btn" id="setCivitaiSave">Сохранить</button><button class="btn" id="setCivitaiGet">Где взять ключ</button></div>
+          <div class="muted small" id="civitaiInfo"></div>
+          <label class="check mt"><input type="checkbox" id="setCivitaiNsfw"> Показывать в поиске LoRA для взрослого контента (18+)</label>
+          <label class="check"><input type="checkbox" id="setCivitaiBlur"> Размывать превью 18+ (открываются по щелчку)</label>
         </div>
         <div class="field">
           <label>Адрес каталога моделей <span class="muted">(необязательно)</span></label>
