@@ -178,6 +178,18 @@
 
   <!-- ======================= МОДЕЛИ ======================= -->
   <section class="screen" id="screen-models">
+    <div class="panel found-panel">
+      <div class="row between wrap gap">
+        <div>
+          <h3>Уже скачали модели?</h3>
+          <p class="muted">Программа проверяет папку моделей при каждом запуске. Если вы положили файлы туда сами или они лежат в другой папке — нажмите кнопку, результат покажется сразу.</p>
+        </div>
+        <div class="row gap wrap">
+          <button class="btn primary" id="btnRescan">Найти в папке моделей</button>
+          <button class="btn" id="btnImportOther">Подключить из другой папки…</button>
+        </div>
+      </div>
+    </div>
     <div class="panel" id="dlPanel">
       <div class="row between wrap gap">
         <h3>Загрузки</h3>
@@ -201,7 +213,7 @@
     </div>
     <div class="cols2">
       <div class="panel">
-        <h3>Импорт уже скачанных файлов</h3>
+        <h3 id="importHeader">Импорт уже скачанных файлов</h3>
         <p class="muted">Укажите папки, где уже лежат модели (например, от ComfyUI, Forge, загрузки с Civitai). Файлы из каталога узнаются по имени и размеру.</p>
         <div class="import-box" data-import="models"></div>
       </div>

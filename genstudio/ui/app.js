@@ -1545,3 +1545,14 @@ function showFoundModels(rs) {
     h("p", { class: "muted small" }, "На шаге «Модели» они будут отмечены как установленные — скачивать их заново не нужно."));
   modal("Модели найдены", body, [{ text: "Понятно", value: true, cls: "primary" }]);
 }
+
+$("#btnRescan").onclick = async () => {
+  const b = $("#btnRescan"); b.disabled = true; const t = b.textContent; b.textContent = "Ищу…";
+  try { const rs = await api("/api/models/rescan", {}); showFoundModels(rs); if (typeof refreshCatalog === "function") refreshCatalog(); if (typeof loadInstalled === "function") loadInstalled(); }
+  catch (e) { /* */ } finally { b.disabled = false; b.textContent = t; }
+};
+$("#btnImportOther").onclick = () => {
+  const hd = $("#importHeader"); if (hd) hd.scrollIntoView({ behavior: "smooth", block: "start" });
+  const box = document.querySelector('.import-box[data-import="models"]');
+  const add = box && box.querySelector("button"); if (add) setTimeout(() => add.click(), 400);
+};
