@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -11,6 +12,8 @@ from typing import Any
 
 from . import modelpaths, paths
 from .config import Config
+
+log = logging.getLogger("genstudio.models")
 
 GB = 1024 ** 3
 
@@ -32,7 +35,7 @@ def file_size_bytes(f: dict) -> int | None:
         except (TypeError, ValueError):
             pass
     if f.get("size_gb"):
-        return int(float(f["size_gb"]) * GB)
+        return int(float(f["size_gb"]) * 1e9)  # десятичные ГБ, как на Hugging Face
     return None
 
 
@@ -44,13 +47,15 @@ def size_matches(f: dict, actual: int) -> bool | None:
         except (TypeError, ValueError):
             pass
     if f.get("size_gb"):
-        exp = float(f["size_gb"]) * GB
-        return abs(actual - exp) <= max(0.03 * exp, 0.06 * GB)
+        # size_gb в каталоге — десятичные гигабайты (как на Hugging Face): 10.0 = 10·10⁹ байт
+        exp = float(f["size_gb"]) * 1e9
+        return abs(actual - exp) <= max(0.03 * exp, 0.06e9)
     return None
 
 
 class ModelManager:
     def __init__(self, cfg: Config):
+        self.last_found: list[dict] = []
         self.cfg = cfg
         self._catalog: dict | None = None
 
@@ -171,6 +176,68 @@ class ModelManager:
                                          "installed_at": time.time()}
             d["custom_models"] = [c for c in d.get("custom_models", []) if Path(c.get("path", "")).exists()]
         self.cfg.mutate(fn)
+        self.last_found = self._adopt_loose_files()
+
+    def _adopt_loose_files(self) -> list[dict]:
+        """Файлы каталога, лежащие в папке моделей не в своей подпапке (например, прямо в корне),
+        переносятся в нужную подпапку той же папки (на том же диске это мгновенно, без копирования)."""
+        md = self.cfg.models_dir
+        if not md or not Path(md).is_dir():
+            return []
+        files = self.files()
+        by_name: dict[str, list[str]] = {}
+        for fid, f in files.items():
+            by_name.setdefault(Path(f["filename"]).name.lower(), []).append(fid)
+        inst = self.cfg.get("installed") or {}
+        found: list[dict] = []
+        root = Path(md)
+        stack = [(root, 0)]
+        while stack:
+            folder, depth = stack.pop()
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if depth < 3 and not e.name.startswith((".", "$")) and e.name.lower() != "translator":
+                            stack.append((Path(e.path), depth + 1))
+                        continue
+                    fids = by_name.get(e.name.lower())
+                    if not fids:
+                        continue
+                    size = e.stat().st_size
+                    for fid in fids:
+                        f = files[fid]
+                        target = root / f.get("dir", "diffusion_models") / Path(f["filename"]).name
+                        src = Path(e.path)
+                        if fid in inst or src == target:
+                            continue
+                        if os.environ.get("GENSTUDIO_CI") != "1" and size_matches(f, size) is False:
+                            continue
+                        rec = {"file": e.name, "file_id": fid, "dir": f.get("dir", "diffusion_models"),
+                               "size_gb": round(size / 1024**3, 2), "from": str(src), "to": str(target)}
+                        if target.exists():
+                            rec["action"] = "duplicate"
+                        else:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            try:
+                                os.replace(src, target)  # тот же диск — мгновенно
+                                rec["action"] = "moved"
+                            except OSError as ex:
+                                rec["action"] = "error"
+                                rec["error"] = str(ex)
+                                continue
+                            self.mark_installed(fid, target, "found")
+                            inst = self.cfg.get("installed") or {}
+                        found.append(rec)
+                        break
+                except OSError:
+                    continue
+        if found:
+            log.info("разложены файлы моделей: %s", [(r["file"], r["action"]) for r in found])
+        return found
 
     def is_installed(self, file_id: str) -> bool:
         rec = (self.cfg.get("installed") or {}).get(file_id)

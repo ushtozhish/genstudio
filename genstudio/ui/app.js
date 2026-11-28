@@ -1375,6 +1375,8 @@ $("#wzNext").onclick = async () => {
     const md = WZ.modelsDir(); if (!md) { toast("Выберите папку моделей", "err"); return; }
     await api("/api/settings", { models_dir: md, output_dir: $("#wzOutDir").value.trim() });
     await reloadSettings();
+    const rs = await api("/api/models/rescan", {});
+    showFoundModels(rs);
     await WZ.reloadCatalog();
   }
   if (WZ.step === 2) await WZ.reloadCatalog();
@@ -1522,3 +1524,24 @@ document.addEventListener("keydown", (e) => {
   }
 });
 setTimeout(updateLangHint, 500);
+
+
+// ------------------------------------------------------------------ найденные в папке моделей файлы
+function showFoundModels(rs) {
+  const found = (rs && rs.found) || [];
+  const n = (rs && rs.installed_count) || 0;
+  if (!found.length && !n) {
+    toast("В выбранной папке готовых файлов моделей не найдено — их можно скачать на шаге «Модели» или подключить на шаге «Импорт».");
+    return;
+  }
+  const moved = found.filter((f) => f.action === "moved");
+  const rows = found.map((f) => h("div", { class: "list-row" },
+    h("div", { class: "p" }, f.file, h("div", { class: "muted small" },
+      f.action === "moved" ? `перенесён в подпапку ${f.dir}` : f.action === "duplicate" ? `уже есть в ${f.dir} — копия в корне оставлена` : `ошибка: ${f.error || ""}`)),
+    h("div", { class: "muted small" }, fmtGB(f.size_gb))));
+  const body = h("div", {},
+    h("p", {}, `Найдено файлов моделей: ${n}.` + (moved.length ? ` ${moved.length} из них лежали не в своих подпапках — я разложил их по подпапкам этой же папки (без копирования, мгновенно).` : "")),
+    rows.length ? h("div", { class: "list" }, rows) : null,
+    h("p", { class: "muted small" }, "На шаге «Модели» они будут отмечены как установленные — скачивать их заново не нужно."));
+  modal("Модели найдены", body, [{ text: "Понятно", value: true, cls: "primary" }]);
+}

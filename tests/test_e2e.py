@@ -122,7 +122,7 @@ def test_full_flow(env):
             old = env / "old" / "models"
             for fid in v["files"] + extras[:1]:
                 f = files[fid]
-                size = int(f.get("size") or float(f["size_gb"]) * 1024 ** 3)
+                size = int(f.get("size") or float(f["size_gb"]) * 1e9)
                 sparse(old / f["dir"] / Path(f["filename"]).name, size)
             st_file(env / "old" / "dl" / "style_lora.safetensors", ["lora_unet_x.lora_down.weight"], {"ss_network_module": "networks.lora"})
             st_file(env / "old" / "dl" / "civitai_wan_finetune.safetensors", ["blocks.0.self_attn.q.weight"])
@@ -268,7 +268,7 @@ def test_portable_library(env, monkeypatch):
             md = env / "ext_drive" / "GenStudio_Models"
             for fid in v["files"]:
                 f = files[fid]
-                sparse(md / f["dir"] / Path(f["filename"]).name, int(float(f["size_gb"]) * 1024 ** 3))
+                sparse(md / f["dir"] / Path(f["filename"]).name, int(float(f["size_gb"]) * 1e9))
             await c.api("/api/setup/finish", {"models_dir": str(md), "output_dir": str(c.out), "downloads": []})
             assert (md / "genstudio_library.json").exists()
             lib = json.loads((md / "genstudio_library.json").read_text("utf-8"))
@@ -305,7 +305,7 @@ def test_blocked_on_weak_machine(env, monkeypatch):
             md = env / "M"
             for fid in v["files"]:
                 f = files[fid]
-                sparse(md / f["dir"] / Path(f["filename"]).name, int(float(f["size_gb"]) * 1024 ** 3))
+                sparse(md / f["dir"] / Path(f["filename"]).name, int(float(f["size_gb"]) * 1e9))
             await c.api("/api/setup/finish", {"models_dir": str(md), "output_dir": str(c.out), "downloads": []})
             est = await c.api("/api/estimate", {"model_id": "wan22_ti2v_5b", "mode_id": "t2v", "width": 832, "height": 480, "seconds": 1, "steps": 4})
             assert est["blocked"]

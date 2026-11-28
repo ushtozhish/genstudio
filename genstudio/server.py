@@ -952,6 +952,20 @@ def build_app(state: App) -> web.Application:
     async def models_installed(request):
         return ok(await asyncio.get_running_loop().run_in_executor(None, S.installed_view))
 
+    @r.post("/api/models/rescan")
+    async def models_rescan(request):
+        def work():
+            S.mm.ensure_dirs()
+            S.mm.reconcile()
+            S.mm.write_extra_paths()
+            S.mm.write_library()
+            return list(S.mm.last_found)
+        found = await asyncio.get_running_loop().run_in_executor(None, work)
+        inst = S.mm.installed_files_map()
+        S.paths_changed()
+        S.notify()
+        return ok({"found": found, "installed_count": len(inst)})
+
     @r.post("/api/translate")
     async def translate(request):
         b = await body(request)

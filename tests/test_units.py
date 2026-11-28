@@ -110,3 +110,46 @@ def test_history_outputs_and_errors():
     msg = _format_prompt_error({"error": {"message": "Prompt outputs failed validation"},
                                 "node_errors": {"1": {"class_type": "UNETLoader", "errors": [{"type": "value_not_in_list", "details": "unet_name: 'x' not in []"}]}}})
     assert "UNETLoader" in msg and "не найден" in msg
+
+
+def test_size_matches_real_hf_sizes():
+    """Реальные размеры файлов, скачанных с Hugging Face (байты), должны совпадать с size_gb каталога."""
+    import json
+    from pathlib import Path
+    from genstudio.models import size_matches
+    cat = json.loads((Path(__file__).resolve().parents[1] / "genstudio" / "catalog.json").read_text("utf-8"))
+    real = {"umt5_xxl_fp8_e4m3fn_scaled.safetensors": 6735906897,
+            "wan2.2_fun_control_5B_bf16.safetensors": 10003303280,
+            "wan2.2_fun_inpaint_5B_bf16.safetensors": 10000937656,
+            "wan2.2_ti2v_5B_fp16.safetensors": 9999658848,
+            "wan2.2_vae.safetensors": 1409400960}
+    seen = 0
+    for f in cat["files"].values():
+        n = f["filename"].split("/")[-1]
+        if n in real:
+            assert size_matches(f, real[n]) is not False, n
+            seen += 1
+    assert seen == 5
+
+
+def test_loose_files_in_models_root_are_adopted(tmp_path, monkeypatch):
+    """Файлы, положенные прямо в корень папки моделей, раскладываются по подпапкам и считаются установленными."""
+    monkeypatch.delenv("GENSTUDIO_CI", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from genstudio.config import Config
+    from genstudio.models import ModelManager
+    md = tmp_path / "AI Models"
+    md.mkdir()
+    cfg = Config(path=tmp_path / "cfg.json") if "path" in Config.__init__.__code__.co_varnames else Config()
+    cfg.update({"models_dir": str(md)})
+    mm = ModelManager(cfg)
+    files = mm.files()
+    vae = next(f for f in files.values() if f["filename"].endswith("wan2.2_vae.safetensors"))
+    p = md / "wan2.2_vae.safetensors"
+    with open(p, "wb") as fh:
+        fh.truncate(int(float(vae["size_gb"]) * 1e9))  # разреженный файл нужного размера
+    mm.ensure_dirs()
+    mm.reconcile()
+    assert (md / vae.get("dir", "vae") / "wan2.2_vae.safetensors").exists()
+    assert not p.exists()
+    assert any(r["action"] == "moved" for r in mm.last_found)
