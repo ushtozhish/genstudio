@@ -1,3 +1,3 @@
 """GenStudio — локальная генерация фото и видео (ComfyUI как скрытый движок)."""
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 APP_NAME = "GenStudio"

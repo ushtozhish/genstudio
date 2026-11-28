@@ -705,8 +705,18 @@ Section "GenStudio" SecMain
     Abort "Установка прервана: движок не установлен."
   ${EndIf}
 
-  ; размер для «Программы и компоненты»
-  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  ; размер для «Программы и компоненты» — быстрый подсчёт одним вызовом .NET
+  ; (встроенный ${GetSize} обходит ~26 тыс. файлов движка по одному и долго «мигает» счётчиком папок)
+  SetDetailsPrint textonly
+  DetailPrint "Подсчёт занятого места на диске…"
+  SetDetailsPrint both
+  nsExec::ExecToStack '"$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$s=[int64]0; foreach($$f in (New-Object IO.DirectoryInfo $\'$INSTDIR$\').EnumerateFiles($\'*$\', [IO.SearchOption]::AllDirectories)) { $$s += $$f.Length }; [int64]($$s / 1KB)"'
+  Pop $1
+  Pop $0
+  ${If} $1 != 0
+    StrCpy $0 0
+  ${EndIf}
+  IntOp $0 $0 + 0
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
   DetailPrint "Готово."
