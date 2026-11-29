@@ -118,6 +118,11 @@ try {
     $yaml = Join-Path $LogDir 'extra_model_paths.ci.yaml'
     $lines = @('genstudio_ci:', "    base_path: $models")
     foreach ($d in $dirs) { $lines += "    ${d}: $d" }
+    # как в приложении (modelpaths.build_yaml): исправления ComfyUI от GenStudio
+    $fixesDir = Join-Path $InstallDir 'app\genstudio\comfy_nodes'
+    Check (Test-Path (Join-Path $fixesDir 'genstudio_fixes\__init__.py')) 'в установке есть genstudio_fixes'
+    $lines += 'genstudio_fixes:'
+    $lines += "    custom_nodes: $fixesDir"
     $lines | Set-Content -Encoding utf8 $yaml
 
     # конфиг приложения: папка моделей/вывода
@@ -195,8 +200,10 @@ try {
         } catch { Check $false "validate_all: $($_.Exception.Message)" }
 
         # исправления ComfyUI от GenStudio подключены (сохранение SDXL-чекпойнта при вшивании LoRA)
-        $elog = Join-Path $appData 'logs\engine.log'
-        $etxt = if (Test-Path $elog) { Get-Content $elog -Raw -Encoding utf8 } else { '' }
+        $etxt = ''
+        foreach ($lf in @((Join-Path $LogDir 'comfy.out.log'), (Join-Path $LogDir 'comfy.err.log'))) {
+            if (Test-Path $lf) { $etxt += (Get-Content $lf -Raw -Encoding utf8) }
+        }
         Check ($etxt -match 'genstudio_fixes: ') 'движок загрузил genstudio_fixes'
     }
 
