@@ -896,7 +896,9 @@ function updateGenButton() {
   btn.title = blocked ? S.est.blocked : modeMissing ? "Сначала скачайте файлы для этого режима" : toolMissing ? "Сначала скачайте инструмент для выбранной обработки примера"
     : busy ? "Поставить эту работу в очередь — она начнётся сама после текущей" : "";
   const qn = (S.live && S.live.queue || []).length;
-  $("#btnGenLabel").textContent = busy ? (qn ? `В очередь (сейчас ${qn})` : "В очередь") : "Создать";
+  const vn = $("#verCount") ? verCount() : 1;
+  if ($("#verHint")) renderVerHint();
+  $("#btnGenLabel").textContent = (busy ? (qn ? `В очередь (сейчас ${qn})` : "В очередь") : "Создать") + (vn > 1 ? ` × ${vn}` : "");
   btn.classList.toggle("queue-mode", !!busy);
   setVisible(btn, true); setVisible($("#btnStop"), !!busy);
 }
@@ -920,12 +922,43 @@ async function generate() {
   for (const k of Object.keys(files)) if (!allowed.has(k)) delete files[k];
   for (const o of mode.options || []) if (F.opts[o.id] !== undefined) params[o.id] = F.opts[o.id];
   $("#genError").classList.add("hidden");
-  try {
-    const job = await api("/api/generate", { model_id: F.model, mode_id: F.mode, params, files });
-    if (job && job.queued) { toast(`Поставлено в очередь: №${job.position}. Начнётся само после текущей работы.`, "ok"); return; }
-    S.job = job; renderJob(job);
-  } catch (e) { /* toast уже показан */ }
+  const n = verCount();
+  // несколько версий: тот же промпт и настройки, разный seed (случайный или seed, seed+1, …);
+  // первая начинается сразу, остальные встают в очередь отдельными карточками
+  let queued = 0, started = false;
+  for (let i = 0; i < n; i++) {
+    const pi = { ...params, seed: F.seedRandom ? -1 : Number(F.seed) + i };
+    try {
+      const job = await api("/api/generate", { model_id: F.model, mode_id: F.mode, params: pi, files });
+      if (job && job.queued) queued++;
+      else { started = true; S.job = job; renderJob(job); }
+    } catch (e) { break; /* toast уже показан */ }
+  }
+  if (n > 1 && (queued || started)) toast(`Версий: ${queued + (started ? 1 : 0)} — смотрите карточки в «Задачах»` + (F.seedRandom ? "" : ` (seed ${F.seed}…${Number(F.seed) + n - 1})`), "ok");
+  else if (queued) toast(`Поставлено в очередь. Начнётся само после текущей работы.`, "ok");
 }
+function verCount() {
+  const v = Math.round(Number($("#verCount").value) || 1);
+  return Math.max(1, Math.min(16, v));
+}
+function renderVersions() {
+  const n = verCount();
+  $("#verCount").value = n;
+  F.versions = n;
+  try { localStorage.setItem("gs_versions", String(n)); } catch (e) { /* */ }
+  updateGenButton();
+}
+function renderVerHint() {
+  const n = verCount();
+  const one = S.est && S.est.current && S.est.current.seconds;
+  $("#verHint").textContent = n > 1 ? (F.seedRandom ? "у каждой свой случайный seed" : `seed ${F.seed}…${Number(F.seed) + n - 1}`) + (one ? ` · всего ${fmtDur(one * n)}` : "") : "";
+  $("#verMinus").disabled = n <= 1; $("#verPlus").disabled = n >= 16;
+}
+$("#verMinus").onclick = () => { $("#verCount").value = verCount() - 1; renderVersions(); };
+$("#verPlus").onclick = () => { $("#verCount").value = verCount() + 1; renderVersions(); };
+$("#verCount").addEventListener("change", renderVersions);
+$("#verCount").addEventListener("input", () => { if ($("#verCount").value !== "") renderVersions(); });
+try { const sv = Number(localStorage.getItem("gs_versions")); if (sv > 1) $("#verCount").value = sv; } catch (e) { /* */ }
 $("#btnGenerate").onclick = generate;
 $("#btnStop").onclick = () => api("/api/stop", {});
 $("#btnStop").title = "Остановить текущую работу (очередь продолжится со следующей)";
@@ -1037,9 +1070,10 @@ async function loadHistory() {
 }
 function renderHistory() {
   const g = $("#histGrid"); g.innerHTML = "";
+  g.append(taskLiveBox());
   const q = $("#histSearch").value.trim().toLowerCase();
   const items = S.history.filter((it) => !q || (it.params.prompt || "").toLowerCase().includes(q) || (it.model_name || "").toLowerCase().includes(q));
-  if (!items.length) g.append(h("div", { class: "muted" }, S.history.length ? "Ничего не найдено" : "Пока пусто — созданные фото и видео появятся здесь."));
+  if (!items.length && !taskLiveBox().childElementCount) g.append(h("div", { class: "muted" }, S.history.length ? "Ничего не найдено" : "Пока пусто — созданные фото и видео появятся здесь."));
   for (const it of items.slice(0, S.histShown)) {
     const o = (it.outputs || [])[0];
     const th = h("div", { class: "hthumb", onclick: () => o && it.exists && showOutput(o, it.id) });
@@ -1064,7 +1098,7 @@ $("#histSearch").addEventListener("input", debounce(renderHistory, 200));
 $("#histMore").onclick = () => { S.histShown += 60; renderHistory(); };
 async function delHistory(it) {
   const cb = h("input", { type: "checkbox" });
-  const r = await modal("Удалить из истории", h("div", {}, h("p", {}, "Убрать эту работу из истории?"), h("label", { class: "check" }, cb, "Удалить и сам файл с диска")),
+  const r = await modal("Удалить из «Задач»", h("div", {}, h("p", {}, "Убрать эту работу из «Задач»?"), h("label", { class: "check" }, cb, "Удалить и сам файл с диска")),
     [{ text: "Отмена", value: false }, { text: "Удалить", value: true, cls: "danger" }]);
   if (!r) return;
   await api("/api/history/delete", { id: it.id, files: cb.checked });
@@ -2170,29 +2204,84 @@ function renderGenInfo(hid) {
 
 // ------------------------------------------------------------------ очередь генераций
 function renderQueue(q) {
-  const box = $("#queueBox"); if (!box) return;
-  box.innerHTML = "";
-  if (!q.length) { setVisible(box, false); updateGenButton(); return; }
-  const total = q.reduce((a, x) => a + (x.est_seconds || 0), 0);
-  box.append(h("div", { class: "qh" },
-    h("b", {}, `Очередь: ${q.length}`),
-    h("span", { class: "muted small" }, total ? `≈ ${fmtDur(total)} на всю очередь` : ""),
-    h("button", { class: "btn small", onclick: async () => { if (await confirmDlg("Убрать все работы из очереди? Текущая генерация продолжится.", "Очистить", true)) api("/api/queue/clear", {}); } }, "Очистить")));
-  q.forEach((x, i) => {
-    const what = x.photo ? "фото" : x.seconds ? `${x.seconds} с` : "";
-    box.append(h("div", { class: "qi-row" },
-      h("span", { class: "qn" }, `${i + 1}.`),
-      h("div", { class: "qt" },
-        h("div", { class: "p", title: x.prompt || "" }, x.prompt || "(без промпта)"),
-        h("div", { class: "m" }, [x.model_name, x.mode_title, x.width && x.height ? `${x.width}×${x.height}` : "", what,
-          x.steps ? `шаги ${x.steps}` : "", x.cfg != null ? `CFG ${x.cfg}` : "", x.est_seconds ? `≈ ${fmtDur(x.est_seconds)}` : ""].filter(Boolean).join(" · "))),
-      h("div", { class: "qa" },
-        i > 0 ? h("button", { class: "btn small", title: "Выше", onclick: () => api("/api/queue/up", { id: x.id }) }, "↑") : null,
-        i < q.length - 1 ? h("button", { class: "btn small", title: "Ниже", onclick: () => api("/api/queue/down", { id: x.id }) }, "↓") : null,
-        h("button", { class: "btn small", title: "Убрать из очереди", onclick: () => api("/api/queue/remove", { id: x.id }) }, "✕"))));
-  });
-  setVisible(box, true);
+  renderTasks(S.job, q);
   updateGenButton();
+}
+
+// ------------------------------------------------------------------ «Задачи»: живые карточки
+// Карточка текущей работы (с процентом) и карточки очереди («В ожидании») стоят
+// в начале сетки «Задачи», перед готовыми работами.
+function taskLiveBox() {
+  if (!S.taskBox) S.taskBox = h("div", { class: "task-live", id: "taskLive" });
+  return S.taskBox;
+}
+function taskWhat(m) {
+  return [m.model_name, m.mode_title, m.width && m.height ? `${m.width}×${m.height}` : "",
+    m.photo ? "фото" : m.seconds ? `${m.seconds} с` : "",
+    m.steps ? `шаги ${m.steps}` : "", m.cfg != null && m.cfg !== undefined ? `CFG ${m.cfg}` : "",
+    m.seed != null && Number(m.seed) >= 0 ? `seed ${m.seed}` : m.seed != null ? "seed случайный" : ""].filter(Boolean).join(" · ");
+}
+function renderTasks(job, q) {
+  q = q || [];
+  const box = taskLiveBox();
+  const active = job && !["done", "error", "stopped"].includes(job.status) && job.kind !== "calibrate";
+  const showErr = job && job.status === "error" && job.kind !== "calibrate" && S.hiddenErrJob !== job.id;
+  const pct = active && job.percent != null ? Math.max(0, Math.min(100, Math.round(job.percent))) : null;
+  // структура не изменилась — обновляем только цифры, чтобы кнопки не пересоздавались под курсором
+  const sig = (active || showErr ? `${job.id}:${job.status}:${pct == null}` : "-") + "|" + q.map((x) => [x.id, x.prompt, x.est_seconds].join("/")).join(",");
+  if (sig === S.taskSig && box.isConnected && S.taskRefs && active) {
+    const r = S.taskRefs;
+    r.pct.textContent = pct == null ? "…" : pct + "%";
+    r.ph.textContent = job.phase || "Подготовка";
+    r.bar.style.width = (pct || 0) + "%";
+    r.time.textContent = `прошло ${fmtClock(job.elapsed)}` + (job.eta != null ? ` · осталось ${fmtDur(job.eta)}` : "");
+    return;
+  }
+  if (sig === S.taskSig && box.isConnected) return;
+  S.taskSig = sig; S.taskRefs = null;
+  box.innerHTML = "";
+  if (active || showErr) {
+    const m = job.meta || {};
+    const th = h("div", { class: "hthumb tthumb" + (showErr ? " err" : "") });
+    const refs = {};
+    if (active) {
+      refs.pct = h("div", { class: "tpct" }, pct == null ? "…" : pct + "%");
+      refs.ph = h("div", { class: "tph" }, job.phase || "Подготовка");
+      refs.bar = h("div", { class: "bar", style: `width:${pct || 0}%` });
+      th.append(refs.pct, refs.ph, h("div", { class: "progress" + (pct == null ? " indet" : "") }, refs.bar));
+      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : "идёт"));
+    } else {
+      th.append(h("div", { class: "tph" }, "Ошибка"), h("span", { class: "kind errk" }, "ошибка"));
+    }
+    box.append(h("div", { class: "hcard task" + (active ? " running" : " failed") }, th,
+      h("div", { class: "hmeta" }, h("div", { class: "pr", title: m.prompt || "" }, m.prompt || "(без промпта)"),
+        h("div", {}, taskWhat(m) || ""),
+        active ? (refs.time = h("div", { class: "hp" }, `прошло ${fmtClock(job.elapsed)}` + (job.eta != null ? ` · осталось ${fmtDur(job.eta)}` : "")))
+          : h("div", { class: "hp terr" }, job.error || "Не удалось")),
+      h("div", { class: "hact" }, active
+        ? h("button", { class: "btn small", onclick: () => api("/api/stop", {}) }, "Остановить")
+        : h("button", { class: "btn small", onclick: () => { S.hiddenErrJob = job.id; renderTasks(S.job, S.live && S.live.queue); } }, "Скрыть"))));
+    if (active) S.taskRefs = refs;
+  }
+  q.forEach((x, i) => {
+    box.append(h("div", { class: "hcard task waiting" },
+      h("div", { class: "hthumb tthumb" },
+        h("div", { class: "twait" }, "В ожидании"),
+        h("div", { class: "tph" }, `№${i + 1} в очереди` + (x.est_seconds ? ` · ${fmtDur(x.est_seconds)}` : "")),
+        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : "очередь")),
+      h("div", { class: "hmeta" }, h("div", { class: "pr", title: x.prompt || "" }, x.prompt || "(без промпта)"),
+        h("div", {}, taskWhat(x))),
+      h("div", { class: "hact" },
+        i > 0 ? h("button", { class: "btn small", title: "Выше в очереди", onclick: () => api("/api/queue/up", { id: x.id }) }, "↑ Выше") : null,
+        i < q.length - 1 ? h("button", { class: "btn small", title: "Ниже в очереди", onclick: () => api("/api/queue/down", { id: x.id }) }, "↓ Ниже") : null,
+        h("button", { class: "btn small", title: "Убрать из очереди", onclick: () => api("/api/queue/remove", { id: x.id }) }, "Убрать"))));
+  });
+  if (q.length > 1) box.append(h("div", { class: "task-qbar" },
+    h("span", { class: "muted small" }, `В очереди ${q.length}` + (q.reduce((a, x) => a + (x.est_seconds || 0), 0) ? ` · ${fmtDur(q.reduce((a, x) => a + (x.est_seconds || 0), 0))} на всю очередь` : "")),
+    h("button", { class: "btn small", onclick: async () => { if (await confirmDlg("Убрать все работы из очереди? Текущая генерация продолжится.", "Очистить очередь", true)) api("/api/queue/clear", {}); } }, "Очистить очередь")));
+  const g = $("#histGrid");
+  if (g && box.parentElement !== g) g.prepend(box);
+  if (g) { const ph = g.querySelector(":scope > .muted"); if (ph) setVisible(ph, !box.childElementCount); }
 }
 
 // ====================== «Вшить LoRA в модель» ======================

@@ -24,7 +24,7 @@ def _apply():
     try:
         import comfy.diffusers_convert as dc
     except Exception as e:  # движок другой версии — просто ничего не делаем
-        logging.warning("genstudio_fixes: diffusers_convert недоступен: %s", e)
+        logging.warning("genstudio_fixes: diffusers_convert unavailable: %s", e)
         return
     orig = getattr(dc, "cat_tensors", None)
     if orig is None or getattr(orig, "_genstudio", False):
@@ -45,7 +45,7 @@ def _apply():
             return conv(text_enc_dict, *a, **kw)
         convert_text_enc_state_dict_v20._genstudio = True
         dc.convert_text_enc_state_dict_v20 = convert_text_enc_state_dict_v20
-    logging.info("genstudio_fixes: исправление сохранения чекпойнтов включено")
+    logging.info("genstudio_fixes: checkpoint save fix enabled")
 
 
 _apply()

@@ -146,6 +146,11 @@ try {
         if ($procs[0].HasExited) { break }
     }
     Check $ready 'ComfyUI отвечает на /system_stats'
+    if (-not $ready) {
+        foreach ($lf in @((Join-Path $LogDir 'comfy.err.log'), (Join-Path $LogDir 'comfy.out.log'))) {
+            if (Test-Path $lf) { Write-Host "----- $lf"; Get-Content $lf -Tail 60 | ForEach-Object { Write-Host "  | $_" } }
+        }
+    }
 
     # ------------------------------------------------------------ 5. API приложения
     Step 'Запуск API GenStudio (--headless)'

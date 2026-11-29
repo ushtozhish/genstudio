@@ -160,6 +160,15 @@
           <div class="note warn hidden" id="genWarn"></div>
           <div class="gen-foot">
           <div class="note err hidden" id="genBlocked"></div>
+          <div class="versions-row" id="versionsRow">
+            <span class="vr-label">Версий с этим промптом</span>
+            <div class="stepper">
+              <button class="btn small" id="verMinus" title="Меньше">−</button>
+              <input type="number" id="verCount" min="1" max="16" value="1" inputmode="numeric">
+              <button class="btn small" id="verPlus" title="Больше">+</button>
+            </div>
+            <span class="muted small vr-hint" id="verHint"></span>
+          </div>
           <div class="gen-actions">
             <button class="btn primary big" id="btnGenerate"><span id="btnGenLabel">Создать</span> <span class="kbd">Ctrl+Enter</span></button>
             <button class="btn danger big hidden" id="btnStop">Остановить</button>
@@ -169,8 +178,7 @@
             <div class="row between small"><span id="progPhase"></span><span id="progEta"></span></div>
           </div>
           <div class="note err hidden" id="genError"></div>
-          <div class="queue-box hidden" id="queueBox"></div>
-          </div>
+                    </div>
         </div>
       </div>
 
@@ -189,7 +197,7 @@
         </div>
         <div class="panel history">
           <div class="row between wrap gap">
-            <h3>История</h3>
+            <h3>Задачи</h3>
             <div class="row gap wrap">
               <input type="search" id="histSearch" placeholder="Поиск по промпту">
               <button class="btn small" id="histOutDir">Папка результатов</button>

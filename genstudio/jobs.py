@@ -73,7 +73,8 @@ class JobState:
                 "steps": self.steps, "elapsed": round(el, 1), "eta": None if self.eta is None else round(self.eta, 1),
                 "estimate": self.estimate, "percent": pct, "outputs": self.outputs, "error": self.error,
                 "history_id": self.history_id, "calib_index": self.calib_index, "calib_total": self.calib_total,
-                "model_id": self.req.get("model_id"), "mode_id": self.req.get("mode_id"), "extra": self.extra}
+                "model_id": self.req.get("model_id"), "mode_id": self.req.get("mode_id"), "extra": self.extra,
+                "meta": self.req.get("_meta") or {}}
 
 
 class Generator:

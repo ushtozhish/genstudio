@@ -1008,9 +1008,10 @@ def build_app(state: App) -> web.Application:
         req = {"kind": "bake", "model_id": plan["model_id"], "variant_id": plan["variant_id"],
                "part_id": plan["part_id"], "loras": [{k: lo.get(k) for k in ("file", "strength", "target")}
                                                      for lo in plan["loras"]], "name": plan["name"]}
+        meta = {"kind": "bake", "model_name": plan["model_name"], "mode_title": "Вшивание LoRA",
+                "prompt": plan["name"], "photo": False, "est_seconds": plan.get("est_seconds")}
+        req["_meta"] = meta
         if S.gen.busy() or S.gen.queue:
-            meta = {"kind": "bake", "model_name": plan["model_name"], "mode_title": "Вшивание LoRA",
-                    "prompt": plan["name"], "photo": False, "est_seconds": plan.get("est_seconds")}
             item = S.gen.enqueue(req, meta)
             if not S.gen.busy():
                 S.gen.kick()
@@ -1292,14 +1293,16 @@ def build_app(state: App) -> web.Application:
         miss = S.missing_for(b["model_id"], b["mode_id"], b.get("params") or {})
         if miss:
             return err("Для этого режима не скачаны файлы: " + ", ".join(miss) + ". Скачайте их на вкладке «Модели».")
+        p = b.get("params") or {}
+        m = S.mm.model(b["model_id"]) or {}
+        mode = next((x for x in _wf().list_modes(b["model_id"]) if x.get("id") == b["mode_id"]), {}) or {}
+        meta = {"model_name": m.get("name", b["model_id"]), "mode_title": mode.get("title", b["mode_id"]),
+                "prompt": str(p.get("prompt") or "")[:300], "width": p.get("width"), "height": p.get("height"),
+                "seconds": None if p.get("photo") else p.get("seconds"), "photo": bool(p.get("photo")),
+                "steps": p.get("steps"), "cfg": p.get("cfg"), "est_seconds": (est.get("current") or {}).get("seconds"),
+                "seed": p.get("seed")}
+        b = {**b, "_meta": meta}  # карточка задачи в «Задачах»
         if S.gen.busy() or S.gen.queue:
-            p = b.get("params") or {}
-            m = S.mm.model(b["model_id"]) or {}
-            mode = next((x for x in _wf().list_modes(b["model_id"]) if x.get("id") == b["mode_id"]), {}) or {}
-            meta = {"model_name": m.get("name", b["model_id"]), "mode_title": mode.get("title", b["mode_id"]),
-                    "prompt": str(p.get("prompt") or "")[:300], "width": p.get("width"), "height": p.get("height"),
-                    "seconds": None if p.get("photo") else p.get("seconds"), "photo": bool(p.get("photo")),
-                    "steps": p.get("steps"), "cfg": p.get("cfg"), "est_seconds": (est.get("current") or {}).get("seconds")}
             item = S.gen.enqueue(b, meta)
             if not S.gen.busy():
                 S.gen.kick()

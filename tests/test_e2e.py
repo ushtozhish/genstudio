@@ -221,6 +221,10 @@ def test_full_flow(env):
             assert st == 200 and j2["data"]["queued"] and j2["data"]["position"] == 1  # вторая — в очередь, не параллельно
             st3, j3 = await c.post("/api/generate", {"model_id": "wan22_ti2v_5b", "mode_id": "t2v", "params": {"prompt": "третья", "seconds": 1, "steps": 2}})
             assert j3["data"]["position"] == 2
+            # карточки «Задачи»: у текущей работы и у ожидающих есть промпт/модель/seed
+            cur = c.app.gen.job.as_dict()
+            assert cur["meta"]["prompt"] == "долго" and cur["meta"]["seed"] == 1 and cur["meta"]["model_name"]
+            assert [x["prompt"] for x in c.app.gen.queue_view()] == ["в очереди", "третья"]
             q = (await c.api("/api/state"))["queue"] if "queue" in (await c.api("/api/state")) else c.app.gen.queue_view()
             assert [x["prompt"] for x in q] == ["в очереди", "третья"]
             await c.api("/api/queue/remove", {"id": q[1]["id"]})  # убрать третью
