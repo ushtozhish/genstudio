@@ -193,6 +193,11 @@ try {
             Check ($failed.Count -eq 0) "validate_all: $($va.data.summary.ok)/$($va.data.summary.total) без ошибок"
             foreach ($f in $failed) { Write-Host "       FAIL $f" }
         } catch { Check $false "validate_all: $($_.Exception.Message)" }
+
+        # исправления ComfyUI от GenStudio подключены (сохранение SDXL-чекпойнта при вшивании LoRA)
+        $elog = Join-Path $appData 'logs\engine.log'
+        $etxt = if (Test-Path $elog) { Get-Content $elog -Raw -Encoding utf8 } else { '' }
+        Check ($etxt -match 'genstudio_fixes: ') 'движок загрузил genstudio_fixes'
     }
 
     # ------------------------------------------------------------ 6a. офлайн-переводчик RU→EN (реальная загрузка модели)

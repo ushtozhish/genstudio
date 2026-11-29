@@ -62,7 +62,9 @@ def test_yaml_roundtrip(tmp_path):
     assert d["genstudio"]["base_path"] == r"D:\GenStudio_Models" and d["genstudio"]["is_default"] is True
     assert d["genstudio_extra_1"]["loras"].split("\n")[0] == r"E:\Forge\models\Lora"
     assert d["genstudio_attached"]["vae"].strip() == r"C:\x y\vae"  # дубликаты убраны
-    assert yaml.safe_load(modelpaths.build_yaml(None, [], {})) == {}
+    assert d["genstudio_fixes"]["custom_nodes"] == str(modelpaths.FIXES_DIR)
+    assert (modelpaths.FIXES_DIR / "genstudio_fixes" / "__init__.py").exists()
+    assert set(yaml.safe_load(modelpaths.build_yaml(None, [], {}))) <= {"genstudio_fixes"}
     f = tmp_path / "e.yaml"
     assert modelpaths.write_yaml(f, txt) is True
     assert modelpaths.write_yaml(f, txt) is False

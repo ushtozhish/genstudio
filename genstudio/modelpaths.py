@@ -73,6 +73,9 @@ def _q(s: str) -> str:
     return "'" + str(s).replace("'", "''") + "'"
 
 
+FIXES_DIR = Path(__file__).resolve().parent / "comfy_nodes"
+
+
 def build_yaml(models_dir: str | None, extra: list[dict], attached: dict[str, list[str]]) -> str:
     out = ["# Создано GenStudio автоматически. Не редактируйте вручную.\n"]
     if models_dir:
@@ -93,6 +96,11 @@ def build_yaml(models_dir: str | None, extra: list[dict], attached: dict[str, li
         out.append("genstudio_attached:\n")
         for t, folders in sorted(att.items()):
             out.append(f"  {t}: {_block(folders)}")
+    fixes = FIXES_DIR
+    if fixes.is_dir():
+        # свои исправления ComfyUI (см. genstudio/comfy_nodes/genstudio_fixes)
+        out.append("genstudio_fixes:\n")
+        out.append(f"  custom_nodes: {_q(str(fixes))}\n")
     if len(out) == 1:
         out.append("{}\n")  # пустой словарь: ComfyUI перебирает ключи и не переносит None
     return "".join(out)
