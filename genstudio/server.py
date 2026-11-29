@@ -135,6 +135,12 @@ class App:
             self.gen.engine_ready = False
             await asyncio.get_running_loop().run_in_executor(None, self.engine.restart)
             asyncio.ensure_future(self.gen.watch_engine())
+        if self.gen.queue:
+            # очередь с прошлого запуска — продолжаем, когда движок поднимется
+            async def _resume_queue():
+                await asyncio.sleep(3)
+                self.gen.kick()
+            asyncio.ensure_future(_resume_queue())
         self.notify()
 
     def setup_needed(self) -> bool:
@@ -194,6 +200,7 @@ class App:
 
     def state(self) -> dict:
         return {"v": self.version_counter, "downloads": self.dl.status(), "job": self.gen.job.as_dict() if self.gen.job else None,
+                "queue": self.gen.queue_view(),
                 "engine": self.engine_info(), "imports": self.imp.status(), "updates": self.upd.state(),
                 "engine_task": {"running": self.upd.engine_update.get("running"), "rc": self.upd.engine_update.get("rc"),
                                 "kind": self.upd.engine_update.get("kind")}}
@@ -1171,11 +1178,29 @@ def build_app(state: App) -> web.Application:
         miss = S.missing_for(b["model_id"], b["mode_id"], b.get("params") or {})
         if miss:
             return err("Для этого режима не скачаны файлы: " + ", ".join(miss) + ". Скачайте их на вкладке «Модели».")
+        if S.gen.busy() or S.gen.queue:
+            p = b.get("params") or {}
+            m = S.mm.model(b["model_id"]) or {}
+            mode = next((x for x in _wf().list_modes(b["model_id"]) if x.get("id") == b["mode_id"]), {}) or {}
+            meta = {"model_name": m.get("name", b["model_id"]), "mode_title": mode.get("title", b["mode_id"]),
+                    "prompt": str(p.get("prompt") or "")[:300], "width": p.get("width"), "height": p.get("height"),
+                    "seconds": None if p.get("photo") else p.get("seconds"), "photo": bool(p.get("photo")),
+                    "steps": p.get("steps"), "cfg": p.get("cfg"), "est_seconds": (est.get("current") or {}).get("seconds")}
+            item = S.gen.enqueue(b, meta)
+            if not S.gen.busy():
+                S.gen.kick()
+            return ok({"queued": True, "queue_id": item["id"], "position": len(S.gen.queue)})
         try:
             job = S.gen.start(b)
         except RuntimeError as e:
             return err(str(e), 409)
         return ok(job.as_dict())
+
+    @r.post("/api/queue/{op}")
+    async def queue_op(request):
+        b = await body(request)
+        S.gen.queue_op(request.match_info["op"], b.get("id"))
+        return ok({"queue": S.gen.queue_view()})
 
     @r.post("/api/stop")
     async def stop(request):

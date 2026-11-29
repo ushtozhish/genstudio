@@ -217,6 +217,7 @@ function onLive(st) {
   renderEnginePill(st.engine);
   renderDlPill(st.downloads);
   renderJob(st.job);
+  renderQueue(st.queue || []);
   renderBanners();
   if ($("#screen-models").classList.contains("on")) {
     renderDownloads(st.downloads);
@@ -829,9 +830,13 @@ function updateGenButton() {
   const mode = curMode();
   const modeMissing = mode && ((mode.missing_files || []).length || (mode.missing_models || []).length);
   const toolMissing = mode && refToolMissing(mode);
-  btn.disabled = !!(busy || blocked || modeMissing || toolMissing || !mode);
-  btn.title = blocked ? S.est.blocked : modeMissing ? "Сначала скачайте файлы для этого режима" : toolMissing ? "Сначала скачайте инструмент для выбранной обработки примера" : "";
-  setVisible(btn, !busy); setVisible($("#btnStop"), !!busy);
+  btn.disabled = !!(blocked || modeMissing || toolMissing || !mode || (busy && S.job && S.job.kind === "calibrate"));
+  btn.title = blocked ? S.est.blocked : modeMissing ? "Сначала скачайте файлы для этого режима" : toolMissing ? "Сначала скачайте инструмент для выбранной обработки примера"
+    : busy ? "Поставить эту работу в очередь — она начнётся сама после текущей" : "";
+  const qn = (S.live && S.live.queue || []).length;
+  $("#btnGenLabel").textContent = busy ? (qn ? `В очередь (сейчас ${qn})` : "В очередь") : "Создать";
+  btn.classList.toggle("queue-mode", !!busy);
+  setVisible(btn, true); setVisible($("#btnStop"), !!busy);
 }
 
 // ---------- генерация ----------
@@ -855,11 +860,13 @@ async function generate() {
   $("#genError").classList.add("hidden");
   try {
     const job = await api("/api/generate", { model_id: F.model, mode_id: F.mode, params, files });
+    if (job && job.queued) { toast(`Поставлено в очередь: №${job.position}. Начнётся само после текущей работы.`, "ok"); return; }
     S.job = job; renderJob(job);
   } catch (e) { /* toast уже показан */ }
 }
 $("#btnGenerate").onclick = generate;
 $("#btnStop").onclick = () => api("/api/stop", {});
+$("#btnStop").title = "Остановить текущую работу (очередь продолжится со следующей)";
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     if ($("#screen-create").classList.contains("on") && !$("#btnGenerate").disabled) { e.preventDefault(); generate(); }
@@ -1908,8 +1915,14 @@ async function cvSearch(reset) {
   try {
     const r = await api("/api/civitai/search?" + q.toString());
     CV.cursor = r.next;
-    for (const it of r.items) grid.append(cvCard(it, r.blur));
-    note.textContent = r.note || (grid.children.length ? `Для: ${r.bases.join(", ")}` : "Ничего не найдено — попробуйте другой запрос или период «За всё время».");
+    let hidden = 0;
+    for (const it of r.items) {
+      if (CV.hideEarly !== false && it.versions.every((x) => x.early_access)) { hidden++; continue; }
+      grid.append(cvCard(it, r.blur));
+    }
+    CV.hiddenTotal = (reset ? 0 : (CV.hiddenTotal || 0)) + hidden;
+    note.textContent = r.note || ((grid.children.length ? `Для: ${r.bases.join(", ")}` : "Ничего не найдено — попробуйте другой запрос или период «За всё время».")
+      + (CV.hiddenTotal ? ` · скрыто LoRA только с ранним доступом (за Buzz): ${CV.hiddenTotal}` : ""));
     setVisible(more, !!r.next && r.items.length > 0);
   } catch (e) { note.textContent = "Civitai недоступен. Проверьте интернет и попробуйте ещё раз."; }
   finally { CV.busy = false; }
@@ -1926,6 +1939,8 @@ async function openLoraBrowser() {
       h("select", { id: "lbPeriod" }, h("option", { value: "AllTime" }, "За всё время"), h("option", { value: "Year" }, "За год"), h("option", { value: "Month" }, "За месяц"), h("option", { value: "Week" }, "За неделю")),
       h("button", { class: "btn primary", onclick: () => cvSearch(true) }, "Искать")),
     h("label", { class: "check" }, addWords, " Добавлять слова-триггеры в промпт при подключении"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: CV.hideEarly !== false, onchange: (e) => { CV.hideEarly = e.target.checked; cvSearch(true); } }),
+      " Скрывать LoRA только с ранним доступом (их сейчас можно скачать лишь за Buzz)"),
     h("div", { class: "muted small", id: "lbNote", style: "margin:6px 0 10px" }, ""),
     h("div", { class: "lb-grid", id: "lbGrid" }),
     h("div", { style: "text-align:center;margin-top:12px" }, h("button", { class: "btn hidden", id: "lbMore", onclick: () => cvSearch(false) }, "Показать ещё")));
@@ -2046,4 +2061,32 @@ function renderGenInfo(hid) {
     h("button", { class: "btn small", onclick: () => { copyText(genInfoText(it)); toast("Все параметры скопированы", "ok"); } }, "Копировать всё"),
     h("button", { class: "btn small primary", onclick: () => rerun(it), title: "Загрузить промпт и все настройки этой работы в форму (с тем же seed)" }, "Повторить с этими настройками")));
   setVisible(box, true);
+}
+
+
+// ------------------------------------------------------------------ очередь генераций
+function renderQueue(q) {
+  const box = $("#queueBox"); if (!box) return;
+  box.innerHTML = "";
+  if (!q.length) { setVisible(box, false); updateGenButton(); return; }
+  const total = q.reduce((a, x) => a + (x.est_seconds || 0), 0);
+  box.append(h("div", { class: "qh" },
+    h("b", {}, `Очередь: ${q.length}`),
+    h("span", { class: "muted small" }, total ? `≈ ${fmtDur(total)} на всю очередь` : ""),
+    h("button", { class: "btn small", onclick: async () => { if (await confirmDlg("Убрать все работы из очереди? Текущая генерация продолжится.", "Очистить", true)) api("/api/queue/clear", {}); } }, "Очистить")));
+  q.forEach((x, i) => {
+    const what = x.photo ? "фото" : x.seconds ? `${x.seconds} с` : "";
+    box.append(h("div", { class: "qi-row" },
+      h("span", { class: "qn" }, `${i + 1}.`),
+      h("div", { class: "qt" },
+        h("div", { class: "p", title: x.prompt || "" }, x.prompt || "(без промпта)"),
+        h("div", { class: "m" }, [x.model_name, x.mode_title, x.width && x.height ? `${x.width}×${x.height}` : "", what,
+          x.steps ? `шаги ${x.steps}` : "", x.cfg != null ? `CFG ${x.cfg}` : "", x.est_seconds ? `≈ ${fmtDur(x.est_seconds)}` : ""].filter(Boolean).join(" · "))),
+      h("div", { class: "qa" },
+        i > 0 ? h("button", { class: "btn small", title: "Выше", onclick: () => api("/api/queue/up", { id: x.id }) }, "↑") : null,
+        i < q.length - 1 ? h("button", { class: "btn small", title: "Ниже", onclick: () => api("/api/queue/down", { id: x.id }) }, "↓") : null,
+        h("button", { class: "btn small", title: "Убрать из очереди", onclick: () => api("/api/queue/remove", { id: x.id }) }, "✕"))));
+  });
+  setVisible(box, true);
+  updateGenButton();
 }

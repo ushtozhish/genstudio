@@ -217,11 +217,27 @@ def test_full_flow(env):
             await c.api("/api/generate", {"model_id": "wan22_ti2v_5b", "mode_id": "t2v",
                                           "params": {"prompt": "долго", "width": 832, "height": 480, "seconds": 1, "steps": 40, "seed": 1}, "files": {}})
             await wait_job(c, ("sampling",))
-            st, j2 = await c.post("/api/generate", {"model_id": "wan22_ti2v_5b", "mode_id": "t2v", "params": {"prompt": "x", "seconds": 1, "steps": 2}})
-            assert st == 409  # вторая генерация не запускается параллельно
+            st, j2 = await c.post("/api/generate", {"model_id": "wan22_ti2v_5b", "mode_id": "t2v", "params": {"prompt": "в очереди", "seconds": 1, "steps": 2}})
+            assert st == 200 and j2["data"]["queued"] and j2["data"]["position"] == 1  # вторая — в очередь, не параллельно
+            st3, j3 = await c.post("/api/generate", {"model_id": "wan22_ti2v_5b", "mode_id": "t2v", "params": {"prompt": "третья", "seconds": 1, "steps": 2}})
+            assert j3["data"]["position"] == 2
+            q = (await c.api("/api/state"))["queue"] if "queue" in (await c.api("/api/state")) else c.app.gen.queue_view()
+            assert [x["prompt"] for x in q] == ["в очереди", "третья"]
+            await c.api("/api/queue/remove", {"id": q[1]["id"]})  # убрать третью
+            assert len(c.app.gen.queue) == 1
             await c.api("/api/stop", {})
             j = await wait_job(c)
             assert j["status"] == "stopped"
+            # после остановки текущей очередь продолжается сама
+            ok = False
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                jj = await c.api("/api/job")
+                if jj and jj["status"] == "done" and jj.get("prompt", jj.get("params", {}).get("prompt") if isinstance(jj.get("params"), dict) else None) in (None, "в очереди"):
+                    ok = not c.app.gen.queue
+                    if ok:
+                        break
+            assert ok, (jj, c.app.gen.queue_view())
             c.fake.step_delay = 0.03
 
             # --- ошибка нехватки памяти ---

@@ -371,3 +371,14 @@ select option:disabled { color: #888; }
 .gen-info .gi-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .gen-info .gi-acts .btn { white-space: normal; height: auto; }
 .hmeta .hp { margin-top: 2px; }
+
+/* очередь генераций */
+.queue-box { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; }
+.queue-box .qh { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: center; }
+.queue-box .qi-row { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding-top: 6px; }
+.queue-box .qn { color: var(--muted); font-size: 12px; min-width: 1.5em; }
+.queue-box .qt { min-width: 0; font-size: 13px; }
+.queue-box .qt .p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-box .qt .m { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.queue-box .qa { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.queue-box .qa .btn { padding: 2px 8px; min-width: 30px; }

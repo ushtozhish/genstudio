@@ -89,6 +89,9 @@ class Generator:
         self.client: ComfyClient | None = None
         self._engine_lock = asyncio.Lock()
         self.engine_ready = False
+        # очередь следующих генераций (каждая — со своей моделью, режимом и настройками)
+        self.queue: list[dict] = list(cfg.get("gen_queue") or [])
+        self._qseq = max([int(q.get("id", 0)) for q in self.queue] or [0])
 
     # ---------- калибровка по машине ----------
     def machine_key(self) -> str:
@@ -141,6 +144,48 @@ class Generator:
 
     def busy(self) -> bool:
         return bool(self.job and self.job.status not in ("done", "error", "stopped"))
+
+    # ---------- очередь ----------
+    def _save_queue(self) -> None:
+        self.cfg.update({"gen_queue": self.queue})
+
+    def enqueue(self, req: dict, meta: dict | None = None) -> dict:
+        self._qseq += 1
+        item = {"id": self._qseq, "req": req, "meta": meta or {}, "added": time.time()}
+        self.queue.append(item)
+        self._save_queue()
+        self.on_change()
+        return item
+
+    def queue_op(self, op: str, qid: int | None = None) -> None:
+        idx = next((i for i, q in enumerate(self.queue) if q["id"] == qid), None)
+        if op == "clear":
+            self.queue = []
+        elif idx is not None and op == "remove":
+            self.queue.pop(idx)
+        elif idx is not None and op == "up" and idx > 0:
+            self.queue[idx - 1], self.queue[idx] = self.queue[idx], self.queue[idx - 1]
+        elif idx is not None and op == "down" and idx < len(self.queue) - 1:
+            self.queue[idx + 1], self.queue[idx] = self.queue[idx], self.queue[idx + 1]
+        elif idx is not None and op == "first":
+            self.queue.insert(0, self.queue.pop(idx))
+        self._save_queue()
+        self.on_change()
+
+    def queue_view(self) -> list[dict]:
+        return [{"id": q["id"], **(q.get("meta") or {})} for q in self.queue]
+
+    def kick(self) -> None:
+        """Запустить следующую работу из очереди, если движок свободен."""
+        if self.busy() or not self.queue:
+            return
+        item = self.queue.pop(0)
+        self._save_queue()
+        try:
+            self.start(item["req"])
+        except RuntimeError:
+            self.queue.insert(0, item)
+            self._save_queue()
 
     # ---------- генерация ----------
     def start(self, req: dict) -> JobState:
@@ -204,6 +249,7 @@ class Generator:
         except Exception as e:  # noqa: BLE001
             j.status, j.error, j.phase = "error", str(e), "Ошибка"
         self.on_change()
+        self.kick()
 
     async def _run(self, j: JobState) -> None:
         try:
@@ -216,6 +262,9 @@ class Generator:
             j.status, j.error, j.phase = "error", str(e), "Ошибка"
             j.t_end = time.time()
         self.on_change()
+        # следующая работа из очереди (после ошибки или остановки текущей — тоже)
+        await asyncio.sleep(0.3)
+        self.kick()
 
     def _estimate(self, req: dict) -> float | None:
         p = req["params"]
