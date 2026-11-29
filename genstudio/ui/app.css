@@ -495,3 +495,9 @@ textarea.dsrow-code { min-height: 80px; overflow: hidden; }
   .dsrow-ai input { flex-basis: 100%; }
   .desc-full { margin-left: 0; }
 }
+
+.badge.nsfw-good { color: #bfe8c4; border-color: #2f6a3a; background: #15261a; }
+.badge.nsfw-weak { color: #f0d9a8; border-color: #6e5a2c; background: #2a2316; }
+.badge.nsfw-poor { color: #f2b8b8; border-color: #7a3434; background: #2b1717; }
+.badge.nsfw-unknown { color: var(--muted); }
+#nsfwHint .btn { margin-left: 6px; }

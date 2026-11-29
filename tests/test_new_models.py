@@ -105,3 +105,12 @@ def test_civitai_bases_and_estimates():
     assert abs(E.estimate("z_image_turbo", "t2i", 1024, 1024, 1, 8, dict(spark, warm=True), None, cfg=1)["seconds"] - 8.0) < 2
     nv = next(v for v in cat["z_image_turbo"]["variants"] if v["id"] == "nvfp4")
     assert "sm_75" not in nv["arch_ok"]
+
+
+def test_nsfw_levels_per_model():
+    import json
+    from pathlib import Path
+    cat = json.loads((Path(__file__).resolve().parents[1] / "genstudio" / "catalog.json").read_text("utf-8"))
+    lv = {m["id"]: (m.get("censorship") or {}).get("nsfw") for m in cat["models"] if m.get("kind") != "describe"}
+    assert lv["z_image_turbo"] == "good" and lv["flux2_klein_4b"] == "poor" and lv["sdxl"] == "weak"
+    assert all(v in ("good", "weak", "poor", "unknown") for v in lv.values())

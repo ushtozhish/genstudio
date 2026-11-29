@@ -85,6 +85,36 @@ function censorBadge(c) {
   const free = c.filter === "none";
   return h("span", { class: "badge " + (free ? "free" : "filter"), title: c.note || "" }, free ? "Без фильтра" : "Встроенный фильтр");
 }
+const NSFW_T = { good: "Откровенное: умеет", weak: "Откровенное: слабо", poor: "Откровенное: не умеет", unknown: "Откровенное: не проверено" };
+function nsfwBadge(c) {
+  if (!c || !c.nsfw) return null;
+  return h("span", { class: "badge nsfw-" + c.nsfw, title: c.nsfw_note || "" }, NSFW_T[c.nsfw] || c.nsfw);
+}
+// промпт просит обнажённую натуру? (англ. и рус.)
+const NUDE_RE = /\b(nude|nudity|naked|topless|bottomless|nsfw|undressed|unclothed|bare (?:breasts?|chest|body)|no clothing|no clothes|without clothes|uncensored)\b|обнаж|голая|голой|голый|голые|без одежды|раздет|ню\b|топлес/i;
+function updateNsfwHint() {
+  const hint = $("#nsfwHint"); if (!hint) return;
+  const m = typeof curModel === "function" ? curModel() : null;
+  const c = m && m.censorship;
+  const asks = NUDE_RE.test($("#prompt").value || "");
+  if (!m || !c || !asks || !["poor", "weak", "unknown"].includes(c.nsfw)) { setVisible(hint, false); return; }
+  hint.innerHTML = "";
+  const alt = (S.installed || []).find((x) => x.id === (c.nsfw_alt || "z_image_turbo"));
+  const msg = c.nsfw === "poor" ? `${m.name}: ${c.nsfw_note} Для обнажённой натуры выберите модель, которая это умеет — например, Z-Image-Turbo.`
+    : c.nsfw === "weak" ? `${m.name}: ${c.nsfw_note}`
+    : `${m.name}: насколько модель умеет откровенные сцены — не проверено. Надёжнее — Z-Image-Turbo.`;
+  hint.append(document.createTextNode(msg + " "));
+  if (alt && alt.id !== m.id) {
+    hint.append(h("button", { type: "button", class: "btn small", onclick: () => {
+      F.model = alt.id; F.custom = ""; $("#modelSelect").value = alt.id; onModelChange(true);
+    } }, "Переключить на " + alt.name));
+  } else if (!alt) {
+    hint.append(h("button", { type: "button", class: "btn small", onclick: async () => {
+      try { await api("/api/models/download_base", { model_id: c.nsfw_alt || "z_image_turbo" }); toast("Z-Image-Turbo скачивается — следите на вкладке «Модели»", "ok"); } catch (e) { /* */ }
+    } }, "Скачать Z-Image-Turbo"));
+  }
+  setVisible(hint, true);
+}
 function setVisible(el, on) { el.classList.toggle("hidden", !on); }
 
 // ====================== модальные окна ======================
@@ -364,9 +394,10 @@ $("#modelSelect").onchange = (e) => {
 function onModelChange(applyDefaults) {
   const m = curModel(); if (!m) return;
   const b = $("#modelBadges"); b.innerHTML = "";
-  b.append(verdictBadge(m.verdict) || "", censorBadge(m.censorship) || "");
+  b.append(verdictBadge(m.verdict) || "", censorBadge(m.censorship) || "", nsfwBadge(m.censorship) || "");
   if (m.censorship && m.censorship.note) b.append(h("span", { class: "badge" }, m.censorship.note));
   if (m.error) b.append(h("span", { class: "badge err" }, m.error));
+  updateNsfwHint();
   const cw = F.custom ? (m.custom || []).find((c) => c.id === F.custom) : null;
   if (cw && cw.baked) b.append(h("span", { class: "badge ok", title: (cw.baked.loras || []).map((l) => `${l.title || l.file} (${l.strength})`).join(", ") },
     "вшиты LoRA: " + (cw.baked.loras || []).length));
@@ -1156,7 +1187,7 @@ function renderCatalog(box, cat, opts) {
     if (!m.supported || !m.variants.length) {
       if (only) continue;
       box.append(h("div", { class: "mcard" }, h("div", {}, h("div", { class: "mhead" }, h("div", { class: "mname" }, m.name)),
-        h("div", { class: "badges" }, h("span", { class: "badge" }, m.kind === "video" ? "Видео" : m.kind === "describe" ? "Инструмент: фото → JSON-промпт" : "Фото"), m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null, censorBadge(m.censorship)),
+        h("div", { class: "badges" }, h("span", { class: "badge" }, m.kind === "video" ? "Видео" : m.kind === "describe" ? "Инструмент: фото → JSON-промпт" : "Фото"), m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null, censorBadge(m.censorship), nsfwBadge(m.censorship)),
         m.pros.length ? h("ul", { class: "pros" }, m.pros.map((p) => h("li", {}, p))) : null, m.cons.length ? h("ul", { class: "cons" }, m.cons.map((p) => h("li", {}, p))) : null),
         h("div", { class: "mside" }, h("span", { class: "verdict no" }, "Недоступна в приложении"), m.unsupported_reason ? h("div", { class: "muted small" }, m.unsupported_reason) : null,
           (m.links || [])[0] ? h("button", { class: "btn", onclick: () => api("/api/open_url", { url: m.links[0] }) }, "Открыть страницу") : null)));
@@ -1812,6 +1843,7 @@ function undoTranslate(id) {
   updateLangHint();
 }
 function updateLangHint() {
+  updateNsfwHint();
   const hint = $("#langHint");
   if (!hint) return;
   const m = typeof curModel === "function" ? curModel() : null;
