@@ -984,8 +984,8 @@ function renderJob(job) {
   prog.classList.toggle("indet", indet);
   bar.style.width = (job.percent || 0) + "%";
   const bakeJ = job.kind === "bake";
-  const descJ = job.kind === "describe";
-  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : descJ ? "Описание референса: " : "") + (job.phase || "");
+  const descJ = ["describe", "describe_edit", "describe_gloss"].includes(job.kind);
+  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : job.kind === "describe_edit" ? "Правка описания: " : job.kind === "describe_gloss" ? "Перевод пунктов: " : descJ ? "Описание референса: " : "") + (job.phase || "");
   $("#progEta").textContent = active ? `прошло ${fmtClock(job.elapsed)}` + (job.eta !== null && job.eta !== undefined ? ` · осталось ${fmtDur(job.eta)}` : "") : "";
   const ge = $("#genError");
   if (job.status === "error" && job.error) { ge.textContent = job.error; setVisible(ge, true); } else if (active) setVisible(ge, false);
@@ -1002,7 +1002,7 @@ function renderJob(job) {
       }
       estimate();
     }
-    if (descJ && job.status === "done" && was && was !== "done" && !DS.isOpen) toast("Описание референса готово — откройте его в «Задачах»", "ok");
+    if (descJ && job.status === "done" && was && was !== "done" && !DS.isOpen) toast(job.kind === "describe_edit" ? "Правка описания готова — откройте её в «Задачах»" : "Описание референса готово — откройте его в «Задачах»", "ok");
     if (descJ && job.status === "error" && was && was !== "error" && !DS.isOpen) toast("Описание референса не удалось: " + job.error, "err");
     if (job.status === "error" && was && was !== "error" && calib) toast("Замер не удался: " + job.error, "err");
     if (job.status === "error" && was && was !== "error" && bakeJ) toast("Вшивание LoRA не удалось: " + job.error, "err");
@@ -2234,7 +2234,7 @@ function renderTasks(job, q) {
   const box = taskLiveBox();
   const active = job && !["done", "error", "stopped"].includes(job.status) && job.kind !== "calibrate";
   const showErr = job && job.status === "error" && job.kind !== "calibrate" && S.hiddenErrJob !== job.id;
-  const showDesc = job && job.kind === "describe" && job.status === "done" && S.hiddenDescJob !== job.id;
+  const showDesc = job && ["describe", "describe_edit", "describe_gloss"].includes(job.kind) && job.status === "done" && S.hiddenDescJob !== job.id;
   const pct = active && job.percent != null ? Math.max(0, Math.min(100, Math.round(job.percent))) : null;
   // структура не изменилась — обновляем только цифры, чтобы кнопки не пересоздавались под курсором
   const sig = (active || showErr || showDesc ? `${job.id}:${job.status}:${pct == null}` : "-") + "|" + q.map((x) => [x.id, x.prompt, x.est_seconds].join("/")).join(",");
@@ -2254,9 +2254,10 @@ function renderTasks(job, q) {
     const img = (job.extra || {}).image;
     const th = h("div", { class: "hthumb", onclick: () => openDescribe({ jobId: job.id }) },
       img ? h("img", { src: "/api/input/" + encodeURIComponent(img), alt: "" }) : null,
-      h("span", { class: "kind" }, "описание"));
+      h("span", { class: "kind" }, job.kind === "describe_gloss" ? "перевод" : job.kind === "describe_edit" ? "правка" : "описание"));
     box.append(h("div", { class: "hcard task done-desc" }, th,
-      h("div", { class: "hmeta" }, h("div", { class: "pr" }, res.ok ? "Описание готово — открыть" : "Готово, но не в JSON — открыть"),
+      h("div", { class: "hmeta" }, h("div", { class: "pr" }, job.kind === "describe_gloss" ? "Пункты по-русски готовы — открыть" : (job.kind === "describe_edit" || (job.extra.edit && job.extra.root !== job.id)) ? ((job.extra.edit || {}).ok ? "Правка применена — открыть" : "Правка не применена — открыть")
+        : res.ok ? "Описание готово — открыть" : "Готово, но не в JSON — открыть"),
         h("div", {}, ["Промпт с референса (JSON)", `${(res.sections || []).length} разделов`, res.detail === "brief" ? "кратко" : "подробно"].join(" · "))),
       h("div", { class: "hact" },
         h("button", { class: "btn small primary", onclick: () => openDescribe({ jobId: job.id }) }, "Открыть"),
@@ -2271,7 +2272,7 @@ function renderTasks(job, q) {
       refs.ph = h("div", { class: "tph" }, job.phase || "Подготовка");
       refs.bar = h("div", { class: "bar", style: `width:${pct || 0}%` });
       th.append(refs.pct, refs.ph, h("div", { class: "progress" + (pct == null ? " indet" : "") }, refs.bar));
-      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : job.kind === "describe" ? "описание" : "идёт"));
+      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : job.kind === "describe" ? "описание" : job.kind === "describe_edit" ? "правка" : job.kind === "describe_gloss" ? "перевод" : "идёт"));
     } else {
       th.append(h("div", { class: "tph" }, "Ошибка"), h("span", { class: "kind errk" }, "ошибка"));
     }
@@ -2290,7 +2291,7 @@ function renderTasks(job, q) {
       h("div", { class: "hthumb tthumb" },
         h("div", { class: "twait" }, "В ожидании"),
         h("div", { class: "tph" }, `№${i + 1} в очереди` + (x.est_seconds ? ` · ${fmtDur(x.est_seconds)}` : "")),
-        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : x.kind === "describe" ? "описание" : "очередь")),
+        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : x.kind === "describe" ? "описание" : x.kind === "describe_edit" ? "правка" : x.kind === "describe_gloss" ? "перевод" : "очередь")),
       h("div", { class: "hmeta" }, h("div", { class: "pr", title: x.prompt || "" }, x.prompt || "(без промпта)"),
         h("div", {}, taskWhat(x))),
       h("div", { class: "hact" },
@@ -2477,7 +2478,8 @@ async function openDescribe(opts = {}) {
   info.sections.filter((x) => x.locked).forEach((x) => DS.sel.add(x.key));
   DS.detail = saved.detail || info.detail || "detailed";
   DS.notes = saved.notes !== undefined ? saved.notes : (info.notes || "");
-  DS.result = null; DS.jobId = null; DS.path = null;
+  DS.result = null; DS.jobId = null; DS.path = null; DS.editing = false; DS.manualText = null; DS.editText = ""; DS.editNote = ""; DS.handled = null;
+  DS.showSetup = false; DS.rowEdit = null; DS.rowDraft = null; DS.rowAsk = {}; DS.glossOn = {}; DS.addSel = new Set(); DS.fullJson = false;
   if (opts.path) { DS.path = opts.path; DS.token = null; DS.name = opts.name || ""; }
   if (opts.jobId) {
     DS.jobId = opts.jobId;
@@ -2486,7 +2488,7 @@ async function openDescribe(opts = {}) {
       DS.token = DS.result.image; DS.path = null; DS.name = DS.result.name || "";
       DS.sel = new Set(DS.result.sections); DS.detail = DS.result.detail; DS.notes = DS.result.notes || "";
     }
-  } else if (dsJobActive(S.job)) DS.jobId = S.job.id;
+  } else if (S.job && DS_KINDS.includes(S.job.kind) && !["done", "error", "stopped"].includes(S.job.status)) DS.jobId = S.job.id;
   const body = h("div", { class: "desc-dlg" });
   DS.root = body;
   dsRender();
@@ -2539,12 +2541,13 @@ function dsRender() {
   }
   body.append(h("div", { class: "field" }, h("label", {}, "Референс"), refBox));
 
+  const setup = h("div", { class: "desc-setup" });
   // --- подробность
   const seg = h("div", { class: "seg wrap", role: "radiogroup" });
   for (const [id, t] of Object.entries(info.details)) {
     seg.append(h("button", { type: "button", class: DS.detail === id ? "on" : "", onclick: () => { DS.detail = id; dsSave(); dsRender(); } }, t));
   }
-  body.append(h("div", { class: "field" }, h("label", {}, "Подробность"), seg));
+  setup.append(h("div", { class: "field" }, h("label", {}, "Подробность"), seg));
 
   // --- разделы
   const secs = info.sections;
@@ -2571,7 +2574,7 @@ function dsRender() {
     groups.append(det);
   });
   const total = DS.sel.size;
-  body.append(h("div", { class: "field" },
+  setup.append(h("div", { class: "field" },
     h("div", { class: "lblrow" }, h("label", {}, `Что описать · выбрано ${total} из ${secs.length}`),
       h("div", { class: "trbtns" },
         h("button", { type: "button", class: "btn small", onclick: allBtn(secs.map((x) => x.key), true) }, "Все"),
@@ -2583,7 +2586,7 @@ function dsRender() {
   const ta = h("textarea", { rows: 2, placeholder: "Необязательно: на что обратить внимание (можно по-русски), например «подробно про свет и плёночный грейдинг»" });
   ta.value = DS.notes || "";
   ta.addEventListener("input", () => { DS.notes = ta.value; dsSave(); });
-  body.append(h("div", { class: "field" }, h("label", {}, "Что учесть"), ta));
+  setup.append(h("div", { class: "field" }, h("label", {}, "Что учесть"), ta));
 
   // --- запуск
   const est = (info.estimate || {})[DS.detail] || {};
@@ -2594,7 +2597,12 @@ function dsRender() {
       onclick: dsStart }, "Создать описание"),
     h("span", { class: "muted small" }, !info.installed ? "Сначала скачайте модель" : !hasRef ? "Загрузите фото-референс"
       : (est.seconds ? `Прогноз ${fmtDur(est.seconds)}` : "") + (busyOther ? " · начнётся после текущей работы" : "")));
-  body.append(run);
+  setup.append(run);
+  if (DS.result && DS.result.versions && DS.result.versions.length && !DS.showSetup) {
+    body.append(h("div", { class: "row gap wrap desc-sum" },
+      h("span", {}, `${DS.sel.size} пунктов · ${DS.detail === "brief" ? "кратко" : "подробно"}`),
+      h("button", { class: "btn small", onclick: () => { DS.showSetup = true; dsRender(); } }, "Изменить выбор и описать заново")));
+  } else body.append(setup);
   DS.refs = { live: h("div", { class: "desc-live hidden" }), out: h("div", { class: "desc-out" }) };
   body.append(DS.refs.live, DS.refs.out);
   dsRenderResult();
@@ -2610,13 +2618,20 @@ async function dsStart() {
   dsRender();
   describeLive(S.job);
 }
+const DS_KINDS = ["describe", "describe_edit", "describe_gloss"];
+function dsSig(r) { return r ? `${r.id}:${(r.versions || []).length}:${r.current}:${r.ts}` : ""; }
 function describeLive(job) {
   if (!DS.isOpen || !DS.refs) return;
-  const live = DS.refs.live;
-  if (job && job.kind === "describe" && DS.jobId === "queued" && job.status !== "done") DS.jobId = job.id;
-  const mine = job && job.kind === "describe" && job.id === DS.jobId;
-  if (!mine) { setVisible(live, false); return; }
-  if (dsJobActive(job)) {
+  if (job && DS_KINDS.includes(job.kind) && DS.jobId === "queued" && job.status !== "done") DS.jobId = job.id;
+  const mine = job && DS_KINDS.includes(job.kind) && job.id === DS.jobId;
+  const allLive = [DS.refs.live, DS.refs.elive, ...Object.values(DS.refs.rowlive || {})].filter(Boolean);
+  if (!mine) { allLive.forEach((x) => setVisible(x, false)); return; }
+  const ex = job.extra || {};
+  const onBase = job.kind !== "describe" || (ex.root && ex.root !== job.id);   // правка / перевод / добавление пункта
+  const live = (job.kind === "describe_edit" && ex.section && (DS.refs.rowlive || {})[ex.section])
+    || (onBase && DS.refs.elive) || DS.refs.live;
+  allLive.filter((x) => x !== live).forEach((x) => setVisible(x, false));
+  if (!["done", "error", "stopped"].includes(job.status)) {
     setVisible(live, true);
     const pct = job.percent != null ? Math.round(job.percent) : null;
     if (!live.firstChild) {
@@ -2627,34 +2642,247 @@ function describeLive(job) {
     live.querySelector(".progress").classList.toggle("indet", pct == null);
     live.querySelector(".bar").style.width = (pct || 0) + "%";
     const pre = live.querySelector("pre");
-    const part = (job.extra || {}).partial || "";
+    const part = ex.partial || "";
     pre.textContent = part; setVisible(pre, !!part);
     pre.scrollTop = pre.scrollHeight;
-    const sb = $("#descStart"); if (sb) sb.disabled = true;
+    $$("#descStart, .ds-apply").forEach((b) => { b.disabled = true; });
     return;
   }
   setVisible(live, false); live.innerHTML = "";
-  if (job.status === "done" && (job.extra || {}).result && (!DS.result || DS.result.ts !== job.extra.result.ts)) {
-    DS.result = job.extra.result; dsRender();
-  } else if (job.status === "error" && !DS.errShown) {
-    DS.errShown = job.id;
-    DS.refs.out.innerHTML = ""; DS.refs.out.append(h("div", { class: "note err" }, job.error || "Не удалось создать описание"));
-    const sb = $("#descStart"); if (sb) sb.disabled = false;
-  } else if (job.status === "stopped") { const sb = $("#descStart"); if (sb) sb.disabled = false; }
+  if (DS.handled === job.id + job.status) return;
+  DS.handled = job.id + job.status;
+  if (job.status === "done" && ex.result) {
+    const ed = ex.edit;
+    DS.editNote = ed && !ed.ok ? ed.note : "";
+    if (ed && ed.ok) { DS.editText = ""; if (ex.section && DS.rowAsk) delete DS.rowAsk[ex.section]; }
+    if (job.kind === "describe" && !onBase) DS.showSetup = false;
+    DS.result = ex.result; DS.editing = false; DS.rowEdit = null; dsRender();
+  } else if (job.status === "error") {
+    const box = onBase && DS.refs.enote ? DS.refs.enote : DS.refs.out;
+    if (box === DS.refs.out) box.innerHTML = "";
+    box.append(h("div", { class: "note err" }, job.error || "Не удалось"));
+    $$("#descStart, .ds-apply").forEach((b) => { b.disabled = false; });
+  } else if (job.status === "stopped") $$("#descStart, .ds-apply").forEach((b) => { b.disabled = false; });
 }
-function dsText() { const r = DS.result; return r ? (r.json || r.raw || "") : ""; }
+function dsCur() { const r = DS.result; return r && r.versions && r.versions.length ? r.versions[r.current] : null; }
+function dsText() { const r = DS.result; const v = dsCur(); return v ? v.json : r ? (r.json || r.raw || "") : ""; }
+// JSON с подсветкой изменённых значений (пути как в describe.deep_diff: a.b[0].c)
+function jsonHtml(v, path, ind, chg) {
+  const pad = "  ".repeat(ind + 1), end = "  ".repeat(ind);
+  const leaf = (x) => { const t = esc(JSON.stringify(x)); return chg.has(path) ? `<span class="jchg" title="изменено">${t}</span>` : t; };
+  if (Array.isArray(v)) {
+    if (!v.length) return leaf(v);
+    return "[\n" + v.map((x, i) => pad + jsonHtml(x, `${path}[${i}]`, ind + 1, chg)).join(",\n") + "\n" + end + "]";
+  }
+  if (v && typeof v === "object") {
+    const ks = Object.keys(v);
+    if (!ks.length) return leaf(v);
+    return "{\n" + ks.map((k) => pad + esc(JSON.stringify(k)) + ": " + jsonHtml(v[k], path ? `${path}.${k}` : k, ind + 1, chg)).join(",\n") + "\n" + end + "}";
+  }
+  return leaf(v);
+}
+function jsonErrText(text) {
+  try { const v = JSON.parse(text); return v && typeof v === "object" && !Array.isArray(v) ? "" : "нужен JSON-объект {…}"; } catch (e) {
+    const lc = /line (\d+) column (\d+)/.exec(e.message || "");
+    if (lc) return `строка ${lc[1]}, столбец ${lc[2]}`;
+    const m = /position (\d+)/.exec(e.message || "");
+    if (m) { const pos = +m[1]; const before = text.slice(0, pos).split("\n"); return `строка ${before.length}, столбец ${before[before.length - 1].length + 1}: ${e.message}`; }
+    return e.message || "ошибка JSON";
+  }
+}
+async function dsVersion(op, extra = {}) {
+  try { DS.result = await api("/api/describe/version", { id: DS.result.id, op, ...extra }); } catch (e) { return false; }
+  DS.editing = false; dsRender(); return true;
+}
+async function dsApplyEdit(section) {
+  const instr = ((section ? (DS.rowAsk || {})[section] : DS.editText) || "").trim();
+  if (!instr) { toast("Напишите, что изменить", "err"); return; }
+  let r;
+  try { r = await api("/api/describe/edit", { id: DS.result.id, instruction: instr, section: section || undefined }); } catch (e) { return; }
+  DS.editNote = "";
+  if (r && r.queued) { toast(`Правка в очереди: №${r.position}. Начнётся сама после текущей работы.`, "ok"); DS.jobId = "queued"; }
+  else if (r) DS.jobId = r.id;
+  dsRender(); describeLive(S.job);
+}
+async function dsStartJob(path, body, what) {
+  let r;
+  try { r = await api(path, body); } catch (e) { return null; }
+  if (r && r.cached) { DS.result = r.result; dsRender(); return r; }
+  if (r && r.queued) { toast(`${what} в очереди: №${r.position}. Начнётся сама после текущей работы.`, "ok"); DS.jobId = "queued"; }
+  else if (r) DS.jobId = r.id;
+  dsRender(); describeLive(S.job);
+  return r;
+}
+function dsFragment(key, value) {
+  return JSON.stringify({ [key]: value }, null, 2).slice(2, -2).split("\n").map((l) => l.replace(/^ {2}/, "")).join("\n").trim();
+}
+function dsAutoGrow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 4, 900) + "px"; }
+function dsBusy() { return !!(S.job && DS_KINDS.includes(S.job.kind) && !["done", "error", "stopped"].includes(S.job.status)); }
+function dsSecMap() { const m = {}; ((DS.info || {}).sections || []).forEach((x) => { m[x.key] = x; }); return m; }
+function dsGroupTitle(gid) { const g = ((DS.info || {}).groups || []).find((x) => x.id === gid); return g ? g.title : ""; }
+
+function dsRow(key, value, cur, secs) {
+  const sec = secs[key] || { title: key, group: "" };
+  const chg = new Set((cur.n > 1 ? cur.changed || [] : []).filter((p) => p === key || p.startsWith(key + ".") || p.startsWith(key + "[")));
+  const changedHere = cur.n > 1 && (cur.sections_changed || []).includes(key);
+  const badges = h("div", { class: "badges" });
+  if (changedHere) {
+    if (cur.kind === "edit" && cur.scope && cur.scope !== key) badges.append(h("span", { class: "badge warn" }, `изменено из‑за правки «${(secs[cur.scope] || {}).title || cur.scope}»`));
+    else if (cur.kind === "manual") badges.append(h("span", { class: "badge warn" }, "вручную"));
+    else if (cur.kind === "add") badges.append(h("span", { class: "badge ok" }, "добавлено"));
+    else badges.append(h("span", { class: "badge warn" }, "изменено"));
+  }
+  DS.glossOn = DS.glossOn || {};
+  const gl = (cur.gloss || {})[key];
+  const left = h("div", { class: "dsrow-l" },
+    h("div", { class: "dsrow-t" }, sec.title), sec.group ? h("div", { class: "muted small" }, dsGroupTitle(sec.group)) : null, badges,
+    h("div", { class: "row gap wrap dsrow-btns" },
+      h("button", { class: "btn small", onclick: () => copyText(dsFragment(key, value), "пункт «" + sec.title + "»") }, "Копировать"),
+      sec.locked ? null : h("button", { class: "btn small", onclick: () => dsVersion("remove", { key }) }, "Убрать пункт"),
+      h("label", { class: "check small" }, h("input", { type: "checkbox", checked: DS.glossOn[key] || undefined, onchange: async (e) => {
+        DS.glossOn[key] = e.target.checked;
+        if (e.target.checked && !cur.gloss && !dsBusy()) await dsStartJob("/api/describe/gloss", { id: DS.result.id }, "Перевод");
+        else dsRender();
+      } }), "По-русски")),
+    DS.glossOn[key] ? h("div", { class: "dsrow-gloss small" }, gl || (cur.gloss ? "—" : "Перевожу… (модель пишет русский пересказ всех пунктов этой версии)")) : null);
+  const right = h("div", { class: "dsrow-r" });
+  const err = h("div", { class: "note err hidden" });
+  if (DS.rowEdit === key) {
+    const ta = h("textarea", { class: "json-out json-edit dsrow-code", spellcheck: "false" });
+    ta.value = DS.rowDraft != null ? DS.rowDraft : dsFragment(key, value);
+    const done = async (apply) => {
+      if (!apply) { DS.rowEdit = null; DS.rowDraft = null; dsRender(); return; }
+      if (ta.value.trim() === dsFragment(key, value).trim()) { DS.rowEdit = null; DS.rowDraft = null; dsRender(); return; }
+      const chk = await api("/api/describe/version", { id: DS.result.id, op: "check_section", key, text: ta.value }, { quiet: true }).catch((e) => ({ error: e.message }));
+      if (chk.error) { err.textContent = chk.error; setVisible(err, true); return; }
+      try { DS.result = await api("/api/describe/version", { id: DS.result.id, op: "manual_section", key, text: ta.value }, { quiet: true }); }
+      catch (e) { err.textContent = e.message; setVisible(err, true); return; }
+      DS.rowEdit = null; DS.rowDraft = null; dsRender();
+    };
+    ta.addEventListener("input", () => { DS.rowDraft = ta.value; dsAutoGrow(ta); setVisible(err, false); });
+    ta.addEventListener("blur", () => setTimeout(() => { if (DS.rowEdit === key && document.activeElement !== ta) done(true); }, 120));
+    ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); } if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); } });
+    right.append(ta, err, h("div", { class: "muted small" }, "Правка JSON этого пункта: проверяется при выходе из поля (Esc — отменить)."));
+    setTimeout(() => { dsAutoGrow(ta); ta.focus(); }, 0);
+  } else {
+    const pre = h("pre", { class: "json-out dsrow-code", tabindex: "0", title: "Нажмите, чтобы править",
+      html: esc(JSON.stringify(key)) + ": " + jsonHtml(value, key, 0, chg) });
+    const edit = () => { if (dsBusy()) return; DS.rowEdit = key; DS.rowDraft = null; dsRender(); };
+    pre.addEventListener("click", edit);
+    pre.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); edit(); } });
+    right.append(pre);
+  }
+  DS.rowAsk = DS.rowAsk || {};
+  const ask = h("input", { type: "text", placeholder: "Попросить ИИ изменить этот пункт", title: "Можно по-русски; Enter — применить", value: DS.rowAsk[key] || "" });
+  ask.addEventListener("input", () => { DS.rowAsk[key] = ask.value; });
+  ask.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); dsApplyEdit(key); } });
+  DS.refs.rowlive[key] = h("div", { class: "desc-live hidden" });
+  const aiRow = h("div", { class: "dsrow-ai" }, ask,
+    h("button", { class: "btn small ds-apply", disabled: (!(DS.info || {}).installed || dsBusy()) || undefined, onclick: () => dsApplyEdit(key) }, "Применить"));
+  return h("div", { class: "dsrow" + (changedHere ? " chg" : ""), dataset: { key } }, left, h("div", { class: "dsrow-rc" }, right, aiRow, DS.refs.rowlive[key]));
+}
+
 function dsRenderResult() {
   const out = DS.refs.out; out.innerHTML = "";
+  DS.refs.rowlive = {};
   const r = DS.result; if (!r) return;
+  const cur = dsCur();
+  const secs = dsSecMap();
   if (!r.ok) out.append(h("div", { class: "note warn" }, r.note || "Ответ модели не в формате JSON — показан как есть."));
-  const pre = h("pre", { class: "json-out", tabindex: "0" }, dsText());
-  out.append(h("div", { class: "lblrow" }, h("label", {}, r.ok ? "Дизайн-скрипт (JSON, английский)" : "Ответ модели"),
-    h("span", { class: "muted small" }, `${(r.sections || []).length} разделов · ${r.detail === "brief" ? "кратко" : "подробно"}` + (r.attempts > 1 ? " · со второй попытки" : ""))), pre);
+  if (cur) {
+    const vs = r.versions;
+    const sel = h("select", { "aria-label": "Версия", onchange: (e) => dsVersion("goto", { index: +e.target.value }) },
+      vs.map((v, i) => h("option", { value: i, selected: i === r.current || undefined }, `v${v.n} · ${v.label}`)));
+    out.append(h("div", { class: "row gap wrap desc-vers" },
+      h("button", { class: "btn small", disabled: r.current <= 0 || undefined, onclick: () => dsVersion("undo"), title: "Предыдущая версия" }, "↶ Отменить"),
+      h("button", { class: "btn small", disabled: r.current >= vs.length - 1 || undefined, onclick: () => dsVersion("redo"), title: "Следующая версия" }, "↷ Вернуть"),
+      h("span", { class: "muted small" }, "Версия:"), sel));
+    if (cur.pending) {
+      const d = cur.diff || {};
+      const why = [d.ratio != null ? `изменено ${Math.round(d.ratio * 100)}% значений` : "",
+        (d.added_sections || []).length ? "добавлены разделы: " + d.added_sections.join(", ") : "",
+        (d.removed_sections || []).length ? "удалены разделы: " + d.removed_sections.join(", ") : "",
+        cur.scope && (cur.dependent || []).length ? "задеты пункты: " + cur.dependent.map((k) => (secs[k] || {}).title || k).join(", ") : ""].filter(Boolean).join("; ");
+      out.append(h("div", { class: "note warn" }, h("div", {}, h("b", {}, "Правка изменила больше, чем просили"), " — " + why + ". Проверьте подсвеченные места."),
+        h("div", { class: "row gap wrap mt" }, h("button", { class: "btn small primary", onclick: () => dsVersion("keep") }, "Оставить"),
+          h("button", { class: "btn small", onclick: () => dsVersion("discard") }, "Отменить правку"))));
+    }
+    if (cur.n > 1 && (cur.changed || []).length) {
+      const ch = cur.changed, shown = ch.slice(0, 12);
+      out.append(h("div", { class: "small desc-changed" }, h("b", {}, "Изменено: "), shown.join(", ") + (ch.length > shown.length ? ` и ещё ${ch.length - shown.length}` : "")));
+    } else if (cur.n > 1 && cur.kind !== "remove") out.append(h("div", { class: "small muted" }, "Изменений нет — модель вернула тот же JSON."));
+    // --- «Изменить всё» (правка сразу нескольких пунктов)
+    const est = r.edit_estimate || {};
+    const ta = h("textarea", { rows: 2, placeholder: "Изменить всё описание: «замени платье на чёрное», «свет — закат, контровой», «грейдинг холоднее в тенях». Можно по-русски." });
+    ta.value = DS.editText || "";
+    ta.addEventListener("input", () => { DS.editText = ta.value; });
+    ta.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!$("#descApply").disabled) dsApplyEdit(); } });
+    const busyOther = S.job && !["done", "error", "stopped"].includes(S.job.status) && !DS_KINDS.includes(S.job.kind);
+    DS.refs.enote = h("div", {});
+    if (DS.editNote) DS.refs.enote.append(h("div", { class: "note warn" }, DS.editNote));
+    DS.refs.elive = h("div", { class: "desc-live hidden" });
+    out.append(h("div", { class: "field desc-edit" }, h("label", {}, "Изменить всё"), ta,
+      h("div", { class: "row gap wrap desc-run" },
+        h("button", { class: "btn primary ds-apply", id: "descApply", disabled: (!(DS.info || {}).installed || dsBusy()) || undefined, onclick: () => dsApplyEdit(), title: "Ctrl+Enter" }, "Применить"),
+        h("span", { class: "muted small" }, !(DS.info || {}).installed ? "Сначала скачайте модель" : (est.seconds ? `≈ ${fmtDur(est.seconds, false)} на правку` : "") + (busyOther ? " · начнётся после текущей работы" : "")),
+        h("label", { class: "check small desc-full" }, h("input", { type: "checkbox", checked: DS.fullJson || undefined, onchange: (e) => { DS.fullJson = e.target.checked; DS.editing = false; dsRender(); } }), "Весь JSON")),
+      DS.refs.enote, DS.refs.elive));
+  }
+  // --- пункты (строки) или весь JSON
+  if (!cur || DS.fullJson) {
+    if (DS.editing && cur) {
+      const ta = h("textarea", { class: "json-out json-edit", spellcheck: "false", rows: 18 });
+      ta.value = DS.manualText != null ? DS.manualText : cur.json;
+      const errBox = h("div", { class: "note err hidden" });
+      const check = async () => {
+        const res = await api("/api/describe/version", { id: r.id, op: "check", text: ta.value }, { quiet: true }).catch((x) => ({ error: "JSON с ошибкой — " + jsonErrText(ta.value) || x.message }));
+        errBox.textContent = res.error || ""; setVisible(errBox, !!res.error); return !res.error;
+      };
+      ta.addEventListener("input", () => { DS.manualText = ta.value; });
+      ta.addEventListener("blur", check);
+      out.append(ta, h("div", { class: "row gap wrap" },
+        h("button", { class: "btn primary", onclick: async () => {
+          if (!(await check())) return;
+          try { DS.result = await api("/api/describe/version", { id: r.id, op: "manual", text: ta.value }, { quiet: true }); }
+          catch (e) { errBox.textContent = e.message; setVisible(errBox, true); return; }
+          DS.editing = false; DS.manualText = null; dsRender();
+        } }, "Готово"),
+        h("button", { class: "btn", onclick: () => { DS.editing = false; DS.manualText = null; dsRender(); } }, "Отмена")), errBox);
+    } else {
+      let html;
+      try { html = cur ? jsonHtml(JSON.parse(cur.json), "", 0, new Set(cur.n > 1 ? cur.changed || [] : [])) : esc(dsText()); } catch (e) { html = esc(dsText()); }
+      out.append(h("pre", { class: "json-out", tabindex: "0", html }));
+      if (cur) out.append(h("div", { class: "row gap wrap" }, h("button", { class: "btn small", onclick: () => { DS.editing = true; DS.manualText = null; dsRender(); } }, "Править весь JSON вручную")));
+    }
+  } else {
+    const obj = JSON.parse(cur.json);
+    const list = h("div", { class: "dsrows" });
+    for (const k of Object.keys(obj)) list.append(dsRow(k, obj[k], cur, secs));
+    out.append(list);
+    // --- «Добавить пункт»: невыбранные пункты описываются по исходной картинке
+    const missing = ((DS.info || {}).sections || []).filter((x) => !(x.key in obj));
+    if (missing.length) {
+      DS.addSel = DS.addSel || new Set();
+      const det = h("details", { class: "desc-group desc-add", open: DS.addOpen || undefined });
+      det.addEventListener("toggle", () => { DS.addOpen = det.open; });
+      det.append(h("summary", {}, h("span", { class: "gt" }, "Добавить пункт"), h("span", { class: "muted small" }, ` ещё ${missing.length} — описать по исходному фото`)));
+      const chips = h("div", { class: "chips" });
+      for (const x of missing) {
+        chips.append(h("label", { class: "chip" + (DS.addSel.has(x.key) ? " on" : "") }, h("input", { type: "checkbox", checked: DS.addSel.has(x.key) || undefined,
+          onchange: (e) => { e.target.checked ? DS.addSel.add(x.key) : DS.addSel.delete(x.key); dsRender(); } }), h("span", {}, x.title)));
+      }
+      det.append(chips, h("div", { class: "row gap wrap mt" },
+        h("button", { class: "btn primary ds-apply", disabled: (!DS.addSel.size || dsBusy() || !(DS.info || {}).installed) || undefined,
+          onclick: async () => { const r2 = await dsStartJob("/api/describe/add", { id: r.id, sections: [...DS.addSel] }, "Добавление пунктов"); if (r2) DS.addSel = new Set(); } },
+          DS.addSel.size ? `Описать по фото и добавить (${DS.addSel.size})` : "Отметьте пункты")));
+      out.append(det);
+    }
+  }
   const setPrompt = (v) => { const el = $("#prompt"); el.value = v; F.prompt = v; el.dispatchEvent(new Event("input")); saveUi(); };
   out.append(h("div", { class: "row gap wrap desc-acts" },
     h("button", { class: "btn primary", onclick: () => { setPrompt(dsText()); closeModal(true); switchTab("create"); toast("Описание вставлено в промпт", "ok"); } }, "Вставить в промпт"),
-    h("button", { class: "btn", onclick: () => { const cur = $("#prompt").value.trim(); setPrompt(cur ? cur + "\n\n" + dsText() : dsText()); closeModal(true); switchTab("create"); toast("Описание добавлено к промпту", "ok"); } }, "Добавить к промпту"),
+    h("button", { class: "btn", onclick: () => { const c = $("#prompt").value.trim(); setPrompt(c ? c + "\n\n" + dsText() : dsText()); closeModal(true); switchTab("create"); toast("Описание добавлено к промпту", "ok"); } }, "Добавить к промпту"),
     h("button", { class: "btn", onclick: () => copyText(dsText(), "описание (JSON)") }, "Копировать"),
-    h("button", { class: "btn", onclick: async () => { try { const s = await api("/api/describe/save", { text: dsText(), name: DS.name || "reference", open: true }); toast("Сохранено: " + s.path, "ok"); } catch (e) { /* */ } } }, "Сохранить .json"),
-    h("button", { class: "btn", disabled: dsJobActive(S.job) || undefined, onclick: dsStart }, "Ещё раз")));
+    h("button", { class: "btn", onclick: async () => { try { const s2 = await api("/api/describe/save", { text: dsText(), name: DS.name || "reference", open: true }); toast("Сохранено: " + s2.path, "ok"); } catch (e) { /* */ } } }, "Сохранить .json"),
+    h("button", { class: "btn", disabled: dsBusy() || undefined, onclick: dsStart }, "Ещё раз (с фото)")));
 }

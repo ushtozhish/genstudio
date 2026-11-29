@@ -732,7 +732,8 @@ DESCRIBE_PROMPT_TOKENS = 1800     # системный промпт со схе�
 DESCRIBE_OUT_FRACTION = 0.7       # обычно модель заканчивает раньше max_length
 
 
-def describe_estimate(variant: dict, hw: dict, max_tokens: int = 1500) -> dict:
+def describe_estimate(variant: dict, hw: dict, max_tokens: int = 1500, prompt_tokens: int | None = None,
+                      out_tokens: int | None = None, image: bool = True) -> dict:
     """{seconds, fits: ok|offload|no, reason, megapixels, source: "estimate"} для варианта Qwen3.5 VL."""
     g = gpu_info(hw or {})
     if not g.get("supported", True):
@@ -740,7 +741,8 @@ def describe_estimate(variant: dict, hw: dict, max_tokens: int = 1500) -> dict:
     files = _files()
     size = sum(float((files.get(f) or {}).get("size_gb") or 4.0) for f in variant.get("files") or [])
     params_b = size / 2.0                                          # BF16: 2 байта на параметр
-    out_tok = max(64, int(max_tokens * DESCRIBE_OUT_FRACTION))
+    out_tok = int(out_tokens) if out_tokens else max(64, int(max_tokens * DESCRIBE_OUT_FRACTION))
+    ptok = int(prompt_tokens) if prompt_tokens else DESCRIBE_PROMPT_TOKENS   # текст без картинки — «Правка словами»
     disk = float((hw or {}).get("disk_gbps") or 1.2)
     load = 0.0 if (hw or {}).get("warm") else size / disk + 3
     ram = g["ram_gb"]
@@ -752,7 +754,7 @@ def describe_estimate(variant: dict, hw: dict, max_tokens: int = 1500) -> dict:
                     "reason": f"не хватает ОЗУ: нужно ≈{need:.0f} ГБ, есть {ram:g} ГБ"}
         cores = int((hw or {}).get("cpu_cores") or 8)
         gflops = 12.0 * cores                                       # практическая скорость BF16→FP32 на ядро
-        prefill_tok = DESCRIBE_PROMPT_TOKENS + 500 * mp / 0.5
+        prefill_tok = ptok + (500 * mp / 0.5 if image else 0)
         prefill = 2 * params_b * 1e9 * prefill_tok / (gflops * 1e9)
         per_tok = size / 25.0                                       # ≈25 ГБ/с двухканальной DDR4/DDR5 на практике
         sec = load + prefill + out_tok * per_tok
@@ -764,7 +766,7 @@ def describe_estimate(variant: dict, hw: dict, max_tokens: int = 1500) -> dict:
     act = 0.8 + 0.4 * params_b / 4                                  # кеш внимания + активации, ГБ
     usable = (g["vram_gb"] - 0.8 - act) if not g["unified"] else max(g["vram_gb"], ram) * 0.85 - 6
     rel = max(0.05, g["rel"])
-    prefill = (2 * params_b * 1e9 * (DESCRIBE_PROMPT_TOKENS + 1100 * mp)) / (rel * 60e12) + 0.5
+    prefill = (2 * params_b * 1e9 * (ptok + (1100 * mp if image else 0))) / (rel * 60e12) + 0.5
     if size <= usable:
         per_tok = size / (bw * eff)
         fits, reason = "ok", ""

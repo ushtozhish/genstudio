@@ -374,3 +374,220 @@ def test_describe_e2e(env, monkeypatch):
             j = await _wait(c, job["id"])
             assert j["status"] == "error" and "визуальной части" in j["error"]
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------- «Правка дизайн-скрипта словами»
+def test_deep_diff_and_summary():
+    old = {"subject": {"summary": "woman"}, "wardrobe": {"garments": [{"item": "dress", "color": "red"}]},
+           "color_palette": {"dominant_colors": [{"name": "red", "hex": "#C0392B"}, {"name": "beige", "hex": "#E8D9C0"}]},
+           "prompt_text": "a woman in a red dress"}
+    new = json.loads(json.dumps(old))
+    new["wardrobe"]["garments"][0]["color"] = "black"
+    new["color_palette"]["dominant_colors"][0] = {"name": "black", "hex": "#111111"}
+    new["prompt_text"] = "a woman in a black dress"
+    d = D.deep_diff(old, new)
+    assert [x["path"] for x in d] == ["wardrobe.garments[0].color", "color_palette.dominant_colors[0].name",
+                                      "color_palette.dominant_colors[0].hex", "prompt_text"]
+    assert d[0] == {"path": "wardrobe.garments[0].color", "kind": "changed", "old": "red", "new": "black"}
+    s = D.diff_summary(old, new)
+    assert not s["drastic"] and s["total_leaves"] == 8 and s["ratio"] == 0.5
+    # добавленный элемент списка / удалённый ключ
+    new2 = json.loads(json.dumps(old))
+    new2["color_palette"]["dominant_colors"].append({"name": "gold", "hex": "#D4AF37"})
+    del new2["subject"]["summary"]
+    kinds = {x["path"]: x["kind"] for x in D.deep_diff(old, new2)}
+    assert kinds["color_palette.dominant_colors[2].name"] == "added" and kinds["subject.summary"] == "removed"
+    # подозрительная правка: добавлен раздел или изменено больше половины значений
+    assert D.diff_summary(old, {**old, "extra": {"a": 1}})["drastic"]
+    assert D.diff_summary(old, {k: "x" for k in old})["drastic"]
+    assert D.deep_diff(old, old) == []
+
+
+def test_edit_prompt_builder():
+    cur = D.pretty({"subject": {"summary": "woman"}, "hair": {"color": "brown"}})
+    sp = D.edit_system_prompt(["subject", "hair"])
+    assert "same top-level keys in the same order: subject, hair." in sp
+    assert "dependent field" in sp and "verbatim" in sp and "Do not refuse" in sp and "ONLY the complete" in sp
+    assert "PREVIOUS ANSWER WAS NOT VALID JSON" in D.edit_system_prompt(["subject"], strict=True)
+    up = D.edit_user_prompt(cur, "волосы — чёрные")
+    assert up.startswith("CURRENT JSON:\n{") and "EDIT INSTRUCTION:\nволосы — чёрные" in up
+    assert D.approx_tokens(cur) > 5
+    assert D.json_error('{"a": 1}') == "" and "строка 2" in D.json_error('{\n"a": }') and "объект" in D.json_error("[1]")
+
+
+def test_describe_edit_e2e(env, monkeypatch):
+    monkeypatch.setenv("GENSTUDIO_CI", "1")
+
+    async def main():
+        async with Ctx() as c:
+            await c.start(env)
+            c.app.dl.pause()
+            md = env / "GenStudio_Models"
+            await c.api("/api/setup/finish", {"models_dir": str(md), "output_dir": str(c.out), "downloads": []})
+            _put_qwen(c.app, md, "qwen35_2b_abliterated")
+            await c.api("/api/models/rescan", {})
+            fd = aiohttp.FormData()
+            fd.add_field("file", PNG_1PX, filename="ref.png", content_type="image/png")
+            async with c.http.post(c.base + "/api/upload", data=fd) as r:
+                up = (await r.json())["data"]
+            sel = ["lighting", "hair", "wardrobe"]
+            job = await c.api("/api/describe/start", {"image": up["token"], "sections": sel})
+            j = await _wait(c, job["id"])
+            res = j["extra"]["result"]
+            rid = res["id"]
+            assert rid == j["id"] and res["current"] == 0 and res["versions"][0]["label"] == "с фото"
+            assert res["edit_estimate"]["seconds"] > 0 and res["edit_estimate"]["prompt_tokens"] > 100
+
+            # --- правка словами (по-русски): только текст, без картинки
+            job = await c.api("/api/describe/edit", {"id": rid, "instruction": "волосы — чёрные"})
+            assert job["kind"] == "describe_edit" and job["meta"]["mode_title"] == "Правка дизайн-скрипта"
+            j = await _wait(c, job["id"])
+            assert j["status"] == "done", j
+            p = c.fake.prompts[-1]
+            kinds = {n["class_type"] for n in p.values()}
+            assert "LoadImage" not in kinds and "TextGenerateV2" in kinds and "PreviewAny" in kinds
+            tg = next(n for n in p.values() if n["class_type"] == "TextGenerateV2")["inputs"]
+            assert "images.image1" not in tg and tg["prompt"].startswith("CURRENT JSON:")
+            res = j["extra"]["result"]
+            assert res["current"] == 1 and len(res["versions"]) == 2
+            v2 = res["versions"][1]
+            assert v2["label"] == "волосы — чёрные" and v2["kind"] == "edit" and not v2["pending"]
+            assert set(v2["changed"]) == {"subject.summary", "hair.summary"}
+            assert json.loads(res["json"])["hair"]["summary"] == "jet black hair"
+            assert j["extra"]["edit"]["changed"] == v2["changed"]
+            # карточка правки в «Задачах» открывает ту же цепочку
+            assert (await c.api(f"/api/describe/result?id={j['id']}"))["id"] == rid
+
+            # --- подозрительная правка → «Оставить» / «Отменить»
+            job = await c.api("/api/describe/edit", {"id": rid, "instruction": "FAKE_DRASTIC"})
+            j = await _wait(c, job["id"])
+            r3 = j["extra"]["result"]
+            assert r3["versions"][2]["pending"] and r3["versions"][2]["diff"]["added_sections"] == ["extra_section"]
+            r = await c.api("/api/describe/version", {"id": rid, "op": "discard"})
+            assert len(r["versions"]) == 2 and r["current"] == 1
+
+            # --- отменить / вернуть / перейти
+            r = await c.api("/api/describe/version", {"id": rid, "op": "undo"})
+            assert r["current"] == 0 and r["json"] == r["versions"][0]["json"]
+            r = await c.api("/api/describe/version", {"id": rid, "op": "redo"})
+            assert r["current"] == 1
+            r = await c.api("/api/describe/version", {"id": rid, "op": "goto", "index": 0})
+            assert r["current"] == 0
+
+            # --- ручная правка: ошибка с местом, затем верная — новая версия «вручную» (обрезает «Вернуть»)
+            st, bad = await c.post("/api/describe/version", {"id": rid, "op": "manual", "text": '{\n "subject": }'})
+            assert st != 200 and "строка 2" in bad["error"]
+            obj = json.loads(r["json"])
+            obj["lighting"]["summary"] = "golden hour backlight"
+            r = await c.api("/api/describe/version", {"id": rid, "op": "manual", "text": json.dumps(obj)})
+            assert len(r["versions"]) == 2 and r["current"] == 1
+            assert r["versions"][1]["label"] == "вручную" and r["versions"][1]["changed"] == ["lighting.summary"]
+            st, _ = await c.post("/api/describe/version", {"id": rid, "op": "goto", "index": 7})
+            assert st != 200
+
+            # --- ответ не JSON дважды → правка не применяется, версия прежняя
+            job = await c.api("/api/describe/edit", {"id": rid, "instruction": "FAKE_NEVER_JSON"})
+            j = await _wait(c, job["id"])
+            assert j["status"] == "done" and not j["extra"]["edit"]["ok"]
+            assert len((await c.api(f"/api/describe/result?id={rid}"))["versions"]) == 2
+
+            # --- цепочка переживает перезапуск приложения
+            from genstudio.describe import Describer
+            d2 = Describer(c.app.cfg, c.app.mm, c.app.hw)
+            assert len(d2.get(rid)["versions"]) == 2 and d2.get(job["id"])["id"] == rid
+            st, _ = await c.post("/api/describe/edit", {"id": rid, "instruction": " "})
+            assert st != 200
+    asyncio.run(main())
+
+
+def test_section_fragment_helpers():
+    f = D.section_fragment("hair", {"color": "black", "length": "long"})
+    assert f.startswith('"hair": {') and f.endswith("}") and '\n  "color": "black"' in f
+    assert D.parse_fragment("hair", f) == ({"color": "black", "length": "long"}, "")
+    assert D.parse_fragment("hair", '{"color": "red"}') == ({"color": "red"}, "")           # только значение
+    v, e = D.parse_fragment("hair", '"hair": {\n  "color": \n}')
+    assert v is None and e.startswith("строка 3")
+    assert "один пункт" in D.parse_fragment("hair", '"pose": {"a": 1}')[1]
+    assert list(D.order_sections({"color_grading": 1, "subject": 2, "zzz": 3, "hair": 4})) == \
+        ["subject", "hair", "color_grading", "zzz"]
+    sp = D.edit_system_prompt(["subject", "hair"], section="hair")
+    assert 'SCOPE: the instruction is about the section "hair" only' in sp
+    assert "SECTION TO EDIT: hair" in D.edit_user_prompt("{}", "чёрные", "hair")
+    assert "Russian" in D.gloss_system_prompt() and D.gloss_user_prompt("{}").startswith("TRANSLATE SECTIONS:")
+
+
+def test_section_rows_e2e(env, monkeypatch):
+    monkeypatch.setenv("GENSTUDIO_CI", "1")
+
+    async def main():
+        async with Ctx() as c:
+            await c.start(env)
+            c.app.dl.pause()
+            md = env / "GenStudio_Models"
+            await c.api("/api/setup/finish", {"models_dir": str(md), "output_dir": str(c.out), "downloads": []})
+            _put_qwen(c.app, md, "qwen35_2b_abliterated")
+            await c.api("/api/models/rescan", {})
+            fd = aiohttp.FormData()
+            fd.add_field("file", PNG_1PX, filename="ref.png", content_type="image/png")
+            async with c.http.post(c.base + "/api/upload", data=fd) as r:
+                up = (await r.json())["data"]
+            job = await c.api("/api/describe/start", {"image": up["token"],
+                                                      "sections": ["color_grading", "hair", "wardrobe", "lighting"]})
+            res = (await _wait(c, job["id"]))["extra"]["result"]
+            rid = res["id"]
+            assert list(json.loads(res["json"])) == ["subject", "hair", "wardrobe", "lighting", "color_grading"]
+
+            # --- ручная правка пункта: проверка (200 + error), ошибка, верная → «вручную: Волосы»
+            chk = await c.api("/api/describe/version", {"id": rid, "op": "check_section", "key": "hair",
+                                                        "text": '"hair": {\n "summary": \n}'})
+            assert chk["error"].startswith("JSON с ошибкой — строка 3, столбец 1")
+            assert (await c.api("/api/describe/version", {"id": rid, "op": "check_section", "key": "hair",
+                                                          "text": '"hair": {"summary": "x"}'}))["error"] == ""
+            st, bad = await c.post("/api/describe/version", {"id": rid, "op": "manual_section", "key": "hair",
+                                                             "text": '"hair": {'})
+            assert st != 200
+            r = await c.api("/api/describe/version", {"id": rid, "op": "manual_section", "key": "hair",
+                                                      "text": '"hair": {"summary": "platinum bob"}'})
+            v = r["versions"][r["current"]]
+            assert v["label"] == "вручную: Волосы" and v["sections_changed"] == ["hair"] and v["scope"] == "hair"
+
+            # --- ИИ правит один пункт + зависимый пункт
+            job = await c.api("/api/describe/edit", {"id": rid, "section": "wardrobe", "instruction": "платье чёрное FAKE_DEP"})
+            assert job["meta"]["prompt"].startswith("Правка «Одежда модели»")
+            j = await _wait(c, job["id"])
+            assert j["extra"]["section"] == "wardrobe"
+            tg = next(n for n in c.fake.prompts[-1].values() if n["class_type"] == "TextGenerateV2")["inputs"]
+            assert "SECTION TO EDIT: wardrobe" in tg["prompt"] and 'section "wardrobe" only' in tg["system_prompt"]
+            r = j["extra"]["result"]
+            v = r["versions"][r["current"]]
+            assert v["label"].startswith("Одежда модели: ") and v["scope"] == "wardrobe"
+            assert v["dependent"] == ["color_grading"] and set(v["sections_changed"]) == {"wardrobe", "color_grading"}
+            assert j["extra"]["edit"]["dependent"] == ["color_grading"] and not v["pending"]
+
+            # --- убрать пункт
+            r = await c.api("/api/describe/version", {"id": rid, "op": "remove", "key": "lighting"})
+            assert "lighting" not in json.loads(r["json"]) and r["versions"][r["current"]]["label"] == "убран пункт: Освещённость"
+
+            # --- добавить пункт по исходной картинке (с изображением) → новая версия
+            job = await c.api("/api/describe/add", {"id": rid, "sections": ["lighting", "pose"]})
+            j = await _wait(c, job["id"])
+            assert j["status"] == "done", j
+            p = c.fake.prompts[-1]
+            assert any(n["class_type"] == "LoadImage" for n in p.values())
+            r = j["extra"]["result"]
+            obj = json.loads(r["json"])
+            assert list(obj) == ["subject", "pose", "hair", "wardrobe", "lighting", "color_grading"]
+            assert r["versions"][r["current"]]["label"] == "добавлен пункт: Поза модели, Освещённость"
+            assert obj["hair"]["summary"] == "platinum bob"        # прежние пункты не тронуты
+            st, _ = await c.post("/api/describe/add", {"id": rid, "sections": ["hair"]})
+            assert st != 200
+
+            # --- «По-русски»: перевод пунктов текущей версии, кэш
+            job = await c.api("/api/describe/gloss", {"id": rid})
+            j = await _wait(c, job["id"])
+            r = j["extra"]["result"]
+            g = r["versions"][r["current"]]["gloss"]
+            assert set(g) == set(obj) and g["hair"] == "по-русски: hair"
+            again = await c.api("/api/describe/gloss", {"id": rid})
+            assert again["cached"] and (await c.api(f"/api/describe/result?id={j['id']}"))["id"] == rid
+    asyncio.run(main())

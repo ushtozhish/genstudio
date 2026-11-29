@@ -144,6 +144,22 @@ if ok:
     tok_name = type(clip.tokenizer).__mro__[1].__name__
     results.append((f"CLIPLoader → токенизатор {tok_name}", "Qwen35" in tok_name, ""))
 
+# «Правка словами»: тот же граф без картинки (text_only) — текст доходит до истории, визуальный энкодер не вызывается
+if ok:
+    SEEN.clear()
+    cur = D.pretty({"subject": {"summary": "woman"}, "lighting": {"key": "softbox"}})
+    p2, out2 = wf.build_describe({"variant": "2b_free", "text_only": True, "system_prompt": D.edit_system_prompt(
+        ["subject", "lighting"]), "prompt": D.edit_user_prompt(cur, "свет — закат"), "max_length": 10, "seed": 4,
+        "temperature": 0.3}, {}, installed)
+    ok2, *rest2 = asyncio.run(execution.validate_prompt("t2", p2, None))
+    ex2 = execution.PromptExecutor(_S(), cache_type=False, cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
+    if ok2:
+        ex2.execute(p2, "describe_edit_1", {}, [out2])
+    txt2 = D.text_from_history({"outputs": (getattr(ex2, "history_result", None) or {}).get("outputs") or {}}, out2)
+    results.append(("правка словами: TextGenerateV2 без картинки → PreviewAny → текст в истории",
+                    ok2 and ex2.success and isinstance(txt2, str) and not SEEN,
+                    "" if ok2 and ex2.success else str(rest2 or ex2.status_messages)[-1200:]))
+
 nok = 0
 for label, good, msg in results:
     print(("OK   " if good else "FAIL ") + label + ("" if good or not msg else "\n     " + msg))

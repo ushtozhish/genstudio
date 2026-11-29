@@ -318,6 +318,14 @@ for v in _dm["variants"]:
                             "" if ok else json.dumps(err, ensure_ascii=False, default=str)[:1500]))
         except Exception as e:  # noqa: BLE001
             results.append((label, False, repr(e)))
+for v in _dm["variants"]:   # «Правка словами»: только текст, без картинки
+    p, out_node = wf.build_describe({"variant": v["id"], "text_only": True, "system_prompt": D.edit_system_prompt(["subject"]),
+                                     "prompt": D.edit_user_prompt('{"subject": {"summary": "a"}}', "сделай закат"),
+                                     "max_length": 600, "seed": 1, "temperature": 0.3}, {}, installed)
+    ok, err = validate(p)
+    kinds = [n["class_type"] for n in p.values()]
+    results.append((f"describe_edit/{v['id']} -> " + ",".join(kinds),
+                    ok and "LoadImage" not in kinds and p[out_node]["class_type"] == "PreviewAny", str(err)[:800]))
 p, _o = wf.build_describe({"variant": "2b", "temperature": 0, "te_device": "cpu"}, {"image": "start.png"}, installed)
 ok, err = validate(p)
 results.append(("describe greedy (sampling off) + te cpu", ok, str(err)[:800]))

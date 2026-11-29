@@ -19,6 +19,7 @@ from .models import ModelManager
 
 log = logging.getLogger("genstudio.jobs")
 
+DESCRIBE_KINDS = ("describe", "describe_edit", "describe_gloss")
 VIDEO_EXT = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".gif"}
 
 
@@ -188,7 +189,7 @@ class Generator:
         try:
             if (item.get("req") or {}).get("kind") == "bake":
                 self.start_bake(item["req"])
-            elif (item.get("req") or {}).get("kind") == "describe":
+            elif (item.get("req") or {}).get("kind") in DESCRIBE_KINDS:
                 self.start_describe(item["req"])
             else:
                 self.start(item["req"])
@@ -223,9 +224,12 @@ class Generator:
             raise RuntimeError("Генерация уже идёт")
         if self.describer is None:
             raise RuntimeError("Описание референса недоступно")
-        self.job = JobState({**req, "params": {}}, kind="describe")
+        kind = req.get("kind") if req.get("kind") in DESCRIBE_KINDS else "describe"
+        self.job = JobState({**req, "params": {}}, kind=kind)
         self.job.phase = "Подготовка…"
-        self.task = asyncio.create_task(self._run_worker(self.job, self.describer.run, "описание референса"))
+        fn = {"describe_edit": self.describer.run_edit, "describe_gloss": self.describer.run_gloss}.get(kind,
+                                                                                                    self.describer.run)
+        self.task = asyncio.create_task(self._run_worker(self.job, fn, "описание референса"))
         self.on_change()
         return self.job
 
@@ -604,27 +608,28 @@ class Generator:
                 j.t_exec = now
                 j.status, j.phase = "loading", "Загрузка модели и подготовка…"
             elif t == "_text":
-                if j.kind == "describe":
+                if j.kind in DESCRIBE_KINDS:
                     j.extra["partial"] = str(d.get("text") or "")[-6000:]
                     if j.status in ("loading", "queued"):
-                        j.status, j.phase = "sampling", "Модель смотрит на картинку и пишет…"
+                        j.status, j.phase = "sampling", ("Модель правит описание…" if j.kind == "describe_edit" else "Перевожу пункты…" if j.kind == "describe_gloss"
+                                                         else "Модель смотрит на картинку и пишет…")
                     if now - (j.extra.get("_t_push") or 0) < 0.4:
                         continue
                     j.extra["_t_push"] = now
-            elif t == "executed" and j.kind == "describe":
+            elif t == "executed" and j.kind in DESCRIBE_KINDS:
                 txt = ((d.get("output") or {}).get("text") or [None])[0]
                 if isinstance(txt, str):
                     j.extra["executed_text"] = txt
-            elif t == "progress" and j.kind == "describe":
+            elif t == "progress" and j.kind in DESCRIBE_KINDS:
                 val = int(d.get("value", 0))
                 if j.t_first is None:
                     j.t_first = now
                 j.t_last = now
                 j.step = val
                 j.status = "sampling"
-                j.phase = f"Пишу описание… {val} токенов" + (f" (попытка {j.extra.get('attempt')})"
+                j.phase = ({"describe_edit": "Правлю описание…", "describe_gloss": "Перевожу на русский…"}.get(j.kind, "Пишу описание…")) + f" {val} токенов" + (f" (попытка {j.extra.get('attempt')})"
                                                             if (j.extra.get("attempt") or 1) > 1 else "")
-                expect = max(64, int((j.steps or 1500) * 0.7))
+                expect = int(j.extra.get("expect_tokens") or max(64, int((j.steps or 1500) * 0.7)))
                 if val > 4 and j.t_first and now > j.t_first:
                     per = (now - j.t_first) / max(1, val)
                     j.eta = max(1.0, (max(expect, val + 20) - val) * per)

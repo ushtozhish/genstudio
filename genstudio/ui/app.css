@@ -465,3 +465,33 @@ select option:disabled { color: #888; }
 .json-out.stream { max-height: 22vh; color: var(--muted); }
 .desc-out { display: grid; gap: 8px; }
 .desc-acts .btn { flex: 1 1 auto; }
+.json-out .jchg { background: #3a3317; color: #ffe08a; border-radius: 3px; box-shadow: 0 0 0 1px #6b5a1e; }
+.json-edit { width: 100%; min-height: 260px; resize: vertical; color: #d8e2ee; }
+.desc-vers { align-items: center; }
+.desc-vers select { max-width: 100%; min-width: 0; flex: 1 1 200px; }
+.desc-changed { overflow-wrap: anywhere; color: #f0d9a3; }
+.desc-edit textarea { width: 100%; }
+/* дизайн-скрипт по пунктам */
+.desc-sum { align-items: center; margin: 2px 0 8px; color: var(--muted); }
+.dsrows { display: grid; gap: 10px; }
+.dsrow { display: grid; grid-template-columns: minmax(190px, 260px) minmax(0, 1fr); gap: 10px 14px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); min-width: 0; }
+.dsrow.chg { border-color: #6b5a1e; }
+.dsrow-l { display: grid; gap: 6px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+.dsrow-t { font-weight: 600; }
+.dsrow-btns .btn { flex: 0 1 auto; }
+.dsrow-gloss { padding: 6px 8px; border-radius: 6px; background: var(--panel2); color: var(--text); }
+.dsrow-rc { display: grid; gap: 6px; min-width: 0; }
+.dsrow-code { max-height: none; cursor: text; min-height: 2.4em; }
+pre.dsrow-code:hover { border-color: var(--accent-d); }
+textarea.dsrow-code { min-height: 80px; overflow: hidden; }
+.dsrow-ai { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.dsrow-ai input { flex: 1 1 auto; min-width: 0; }
+.desc-full { margin-left: auto; }
+.desc-add { margin-top: 10px; }
+@media (max-width: 700px) {
+  .dsrow { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  .dsrow-ai { flex-wrap: wrap; }
+  .dsrow-ai input { flex-basis: 100%; }
+  .desc-full { margin-left: 0; }
+}

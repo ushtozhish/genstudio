@@ -1098,9 +1098,101 @@ def build_app(state: App) -> web.Application:
 
     @r.get("/api/describe/result")
     async def describe_result(request):
-        res = S.describer.results.get(request.query.get("id", ""))
+        res = S.describer.get(request.query.get("id", ""))
         if res is None:
             return err("Описание не найдено — создайте его ещё раз", 404)
+        return ok(res)
+
+    @r.post("/api/describe/edit")
+    async def describe_edit(request):
+        """«Правка дизайн-скрипта словами»: {id, instruction} → задача describe_edit в общей очереди."""
+        b = await body(request)
+        res = S.describer.get(str(b.get("id") or ""))
+        if not res or not res.get("versions"):
+            return err("Описание не найдено — создайте его ещё раз")
+        instr = str(b.get("instruction") or "").strip()
+        if not instr:
+            return err("Напишите, что изменить")
+        if not S.describer.variant(res.get("variant")):
+            return err("Модель «Описание референса (Qwen3.5 VL)» не скачана")
+        cur = res["versions"][res["current"]]["json"]
+        section = str(b.get("section") or "") or None
+        if section and section not in json.loads(cur):
+            return err("Этого пункта уже нет в описании")
+        est = S.describer.edit_estimate(cur, res.get("variant"), instr)
+        from .describe import title_of
+        req = {"kind": "describe_edit", "base_id": res["id"], "instruction": instr[:2000], "section": section}
+        meta = {"kind": "describe_edit", "model_name": "Qwen3.5 VL", "mode_title": "Правка дизайн-скрипта",
+                "prompt": ("Правка «" + title_of(section) + "»: " if section else "Правка: ") + instr[:200],
+                "photo": True, "est_seconds": est.get("seconds"), "image": res.get("image")}
+        return describe_enqueue(req, meta)
+
+    def describe_enqueue(req: dict, meta: dict):
+        req["_meta"] = meta
+        if S.gen.busy() or S.gen.queue:
+            item = S.gen.enqueue(req, meta)
+            if not S.gen.busy():
+                S.gen.kick()
+            return ok({"queued": True, "queue_id": item["id"], "position": len(S.gen.queue)})
+        try:
+            job = S.gen.start_describe(req)
+        except RuntimeError as e:
+            return err(str(e), 409)
+        return ok(job.as_dict())
+
+    @r.post("/api/describe/gloss")
+    async def describe_gloss(request):
+        """«По-русски»: русский пересказ пунктов текущей версии (только текст, кэшируется в версии)."""
+        b = await body(request)
+        res = S.describer.get(str(b.get("id") or ""))
+        if not res or not res.get("versions"):
+            return err("Описание не найдено — создайте его ещё раз")
+        if not S.describer.variant(res.get("variant")):
+            return err("Модель «Описание референса (Qwen3.5 VL)» не скачана")
+        v = res["versions"][res["current"]]
+        if v.get("gloss"):
+            return ok({"cached": True, "result": res})
+        meta = {"kind": "describe_gloss", "model_name": "Qwen3.5 VL", "mode_title": "Пункты по-русски",
+                "prompt": f"Перевод пунктов (v{v['n']})", "photo": True, "image": res.get("image")}
+        return describe_enqueue({"kind": "describe_gloss", "base_id": res["id"]}, meta)
+
+    @r.post("/api/describe/add")
+    async def describe_add(request):
+        """«Добавить пункт»: описать выбранные пункты по исходной картинке и добавить новой версией."""
+        b = await body(request)
+        from . import describe as D
+        res = S.describer.get(str(b.get("id") or ""))
+        if not res or not res.get("versions"):
+            return err("Описание не найдено — создайте его ещё раз")
+        have = json.loads(res["versions"][res["current"]]["json"])
+        add = [k for k in (b.get("sections") or []) if k in D.SECTION_KEYS and k not in have]
+        if not add:
+            return err("Выберите пункты, которых ещё нет в описании")
+        if not res.get("image") or not (paths.inputs_dir() / Path(str(res["image"])).name).exists():
+            return err("Исходная картинка не найдена — создайте описание заново")
+        if not S.describer.variant(res.get("variant")):
+            return err("Модель «Описание референса (Qwen3.5 VL)» не скачана")
+        est = S.describer.estimate(res.get("variant"), add, res.get("detail") or "detailed")
+        meta = {"kind": "describe", "model_name": "Qwen3.5 VL", "mode_title": "Добавить пункт",
+                "prompt": "Добавить: " + ", ".join(D.title_of(k) for k in add), "photo": True,
+                "est_seconds": est.get("seconds"), "image": res.get("image")}
+        return describe_enqueue({"kind": "describe", "base_id": res["id"], "add_sections": add}, meta)
+
+    @r.post("/api/describe/version")
+    async def describe_version(request):
+        """{id, op: undo|redo|goto|keep|discard|manual, index?, text?} → результат с цепочкой версий."""
+        b = await body(request)
+        op = str(b.get("op") or "")
+        try:
+            res = S.describer.version_op(str(b.get("id") or ""), op, b.get("index"), str(b.get("text") or ""),
+                                         str(b.get("key") or ""))
+        except ValueError as e:
+            if op in ("check", "check_section"):        # проверка при уходе из поля — не ошибка запроса
+                return ok({"error": str(e)})
+            return err(str(e))
+        if op in ("check", "check_section"):
+            return ok({"error": ""})
+        S.notify()
         return ok(res)
 
     @r.post("/api/describe/save")

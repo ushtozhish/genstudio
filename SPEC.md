@@ -114,3 +114,13 @@ build_preprocess(kind, files, params, installed_files) -> dict   # граф «т
   → TextGenerateV2(images.image1, system_prompt) → PreviewAny (текст в /history: outputs[out_node]["text"]).
 - `genstudio/describe.py`: разделы (группы, галочки) → схема и системный промпт; разбор/ремонт JSON; Describer (job.kind "describe" в общей очереди).
 - API: `GET /api/describe/info`, `POST /api/describe/start {image|path, detail, notes, sections}`, `GET /api/describe/result?id=`, `POST /api/describe/save {text, name, open}`.
+- Результат — список пунктов (строки в порядке групп): подпись, «Копировать», «Убрать пункт», «По-русски» (job `describe_gloss`,
+  русский пересказ всех пунктов версии, кэш в версии), фрагмент `"key": {...}` с подсветкой изменений — по щелчку правится,
+  проверка при выходе из поля; «Попросить ИИ изменить этот пункт» (job `describe_edit` с `section`: зависимые пункты
+  отмечаются «изменено из‑за правки …»). «Изменить всё» — правка всего JSON словами; «Весь JSON» — общий вид/ручная правка.
+  «Добавить пункт» — job `describe` с `base_id` + `add_sections` по исходной картинке. Версии v1 (с фото) → v2…:
+  «Отменить»/«Вернуть»/список; подозрительная правка (>50 % значений или добавлены/удалены разделы) — «Оставить»/«Отменить правку».
+  Цепочка хранится в `<appdata>/describe_results.json` (переживает перезапуск; карточка «Задач» открывает её снова).
+- API: `POST /api/describe/edit {id, instruction, section?}`, `POST /api/describe/gloss {id}`, `POST /api/describe/add {id, sections}`,
+  `POST /api/describe/version {id, op: undo|redo|goto|keep|discard|manual|check|manual_section|check_section|remove, index?, text?, key?}`
+  (`check*` всегда 200 с `{error}`). Граф правки/перевода — `build_describe(..., text_only=True)`: CLIPLoader → TextGenerateV2 (без картинки) → PreviewAny.

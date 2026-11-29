@@ -1593,16 +1593,20 @@ DESCRIBE_MODEL = "qwen35_vl_describe"
 
 def build_describe(params: dict, files: dict, installed_files: dict) -> tuple[dict, str]:
     """(API-промпт, id выходного узла PreviewAny). params: variant, prompt, system_prompt, max_length, seed,
-    temperature, megapixels. files: {"image": "<имя в ComfyUI/input>"}."""
+    temperature, megapixels, text_only (без картинки — правка готового JSON). files: {"image": "<имя в ComfyUI/input>"}."""
     params = dict(params or {})
-    if not (files or {}).get("image"):
+    text_only = bool(params.get("text_only"))      # «Правка дизайн-скрипта словами»: только текст, без картинки
+    if not text_only and not (files or {}).get("image"):
         raise WorkflowError("Загрузите картинку-референс")
     ctx = _Ctx(DESCRIBE_MODEL, params, installed_files or {})
     te = ctx.name((ctx.variant or {}).get("files", [None])[0])
     g = _G()
-    img = _o(g.add("LoadImage", image=files["image"]))
-    mp = max(0.1, min(4.0, float(params.get("megapixels") or 1.0)))
-    img = _o(g.add("ImageScaleToTotalPixels", image=img, upscale_method="area", megapixels=mp, resolution_steps=32))
+    imgs = {}
+    if not text_only:
+        img = _o(g.add("LoadImage", image=files["image"]))
+        mp = max(0.1, min(4.0, float(params.get("megapixels") or 1.0)))
+        imgs["images.image1"] = _o(g.add("ImageScaleToTotalPixels", image=img, upscale_method="area", megapixels=mp,
+                                          resolution_steps=32))
     clip = _o(g.add("CLIPLoader", clip_name=te, type="stable_diffusion",
                     device="cpu" if params.get("te_device") == "cpu" else "default"))
     temp = float(params.get("temperature", 0.6))
@@ -1613,7 +1617,7 @@ def build_describe(params: dict, files: dict, installed_files: dict) -> tuple[di
                  "sampling_mode.presence_penalty": 0.0,
                  "sampling_mode.seed": int(params.get("seed", 0)) % (2 ** 63)})
     gen = g.add("TextGenerateV2", clip=clip, prompt=str(params.get("prompt") or "Describe this image."),
-                **{"images.image1": img}, max_length=int(params.get("max_length", 1500)), **sampling,
+                **imgs, max_length=int(params.get("max_length", 1500)), **sampling,
                 thinking=False, use_default_template=True, mtp="auto",
                 system_prompt=str(params.get("system_prompt") or ""))
     out = g.add("PreviewAny", source=_o(gen, 0))

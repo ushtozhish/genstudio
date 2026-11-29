@@ -160,6 +160,31 @@ class Fake:
         obj = {k: ({"summary": f"fake {k}"} if k not in ("negative", "prompt_text") else
                    (["blurry", "extra fingers"] if k == "negative" else "A fake prompt.")) for k in keys}
         obj["unexpected_key"] = "should be dropped"
+        if user.startswith("TRANSLATE SECTIONS:"):   # «По-русски»
+            cur = json.loads(user.split("TRANSLATE SECTIONS:\n", 1)[1])
+            obj = {k: f"по-русски: {k}" for k in cur}
+            keys = list(obj)
+        elif user.startswith("CURRENT JSON:"):
+            # «Правка словами»: тот же объект; меняется subject.summary (+ hair.color для «волосы»),
+            # «FAKE_DRASTIC» — меняет все значения и добавляет раздел
+            cur_txt = user.split("CURRENT JSON:\n", 1)[1].split("\n\nSECTION TO EDIT: ", 1)[0].split(
+                "\n\nEDIT INSTRUCTION:\n", 1)[0]
+            instr = user.split("EDIT INSTRUCTION:\n", 1)[1].split("\n\nReturn", 1)[0]
+            sec = user.split("SECTION TO EDIT: ", 1)[1].split("\n", 1)[0] if "SECTION TO EDIT: " in user else None
+            obj = json.loads(cur_txt)
+            if sec:   # правка одного пункта; «FAKE_DEP» — заодно меняется зависимый пункт (последний другой)
+                obj[sec] = {"summary": "edited: " + instr}
+                if "FAKE_DEP" in instr:
+                    other = [k for k in obj if k != sec][-1]
+                    obj[other] = {"summary": "updated to match " + sec}
+            elif "FAKE_DRASTIC" in instr:
+                obj = {k: {"summary": "totally different"} for k in obj}
+                obj["extra_section"] = {"x": 1}
+            else:
+                obj.setdefault("subject", {})["summary"] = "edited: " + instr
+                if "волос" in instr and isinstance(obj.get("hair"), dict):
+                    obj["hair"]["summary"] = "jet black hair"
+            keys = list(obj)
         if "FAKE_NEVER_JSON" in user or ("FAKE_BAD_JSON" in user and not strict):
             text = "I think this photo shows a woman in warm light, but I will not use JSON."
         else:
