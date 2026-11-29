@@ -93,6 +93,10 @@ class Fake:
                 await self.send(cid, "execution_success", {"prompt_id": pid})
                 await self.send(cid, "executing", {"node": None, "prompt_id": pid})
                 return
+            tg = next(((nid, n) for nid, n in prompt.items() if n.get("class_type") == "TextGenerateV2"), None)
+            if tg:
+                await self.describe(pid, prompt, cid, tg)
+                return
             steps, frames, prefix = 4, 1, "GenStudio/out"
             for nid, n in prompt.items():
                 ins = n.get("inputs", {})
@@ -140,6 +144,49 @@ class Fake:
             await self.send(cid, "executing", {"node": None, "prompt_id": pid})
         finally:
             self.running = None
+
+    async def describe(self, pid, prompt, cid, tg):
+        """Как TextGenerateV2 + PreviewAny: прогресс по токенам, потоковый текст (бинарное событие TEXT=3),
+        текст в history.outputs[<PreviewAny>]["text"] = [строка]. Ответ строится по ключам из системного промпта;
+        «FAKE_BAD_JSON» в запросе — первый ответ не JSON, «FAKE_NEVER_JSON» — оба ответа не JSON."""
+        import re as _re
+        nid, n = tg
+        ins = n["inputs"]
+        sysp = str(ins.get("system_prompt") or "")
+        user = str(ins.get("prompt") or "")
+        m = _re.search(r"in this order and no others: ([^\n]+?)\.\n", sysp)
+        keys = [k.strip() for k in (m.group(1).split(",") if m else ["subject"])]
+        strict = "PREVIOUS ANSWER WAS NOT VALID JSON" in sysp
+        obj = {k: ({"summary": f"fake {k}"} if k not in ("negative", "prompt_text") else
+                   (["blurry", "extra fingers"] if k == "negative" else "A fake prompt.")) for k in keys}
+        obj["unexpected_key"] = "should be dropped"
+        if "FAKE_NEVER_JSON" in user or ("FAKE_BAD_JSON" in user and not strict):
+            text = "I think this photo shows a woman in warm light, but I will not use JSON."
+        else:
+            text = "```json\n" + json.dumps(obj, indent=2) + ",\n```"   # ограда + висячая запятая — чинит парсер
+        out_node = next((k for k, v in prompt.items() if v.get("class_type") == "PreviewAny"), "99")
+        steps = 6
+        await self.send(cid, "executing", {"node": nid, "prompt_id": pid})
+        for i in range(1, steps + 1):
+            if pid in self.interrupted:
+                await self.send(cid, "execution_interrupted", {"prompt_id": pid, "node_id": nid})
+                self.history[pid] = {"prompt": [0, pid, prompt], "outputs": {},
+                                     "status": {"status_str": "error", "completed": False, "messages": []}}
+                return
+            await asyncio.sleep(self.step_delay)
+            await self.send(cid, "progress", {"value": i, "max": int(ins.get("max_length") or 100),
+                                              "prompt_id": pid, "node": nid})
+            ws = self.sockets.get(cid)
+            if ws is not None and not ws.closed:
+                part = text[: len(text) * i // steps].encode()
+                nb = str(nid).encode()
+                await ws.send_bytes((3).to_bytes(4, "big") + len(nb).to_bytes(4, "big") + nb + part)
+        out = {"text": [text]}
+        await self.send(cid, "executed", {"node": out_node, "output": out, "prompt_id": pid})
+        self.history[pid] = {"prompt": [0, pid, prompt], "outputs": {out_node: out},
+                             "status": {"status_str": "success", "completed": True, "messages": []}}
+        await self.send(cid, "execution_success", {"prompt_id": pid})
+        await self.send(cid, "executing", {"node": None, "prompt_id": pid})
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=1024 ** 3)

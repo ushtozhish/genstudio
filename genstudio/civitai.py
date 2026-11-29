@@ -37,6 +37,10 @@ BASE_PATTERNS: dict[str, list[str]] = {
     "flux1_dev": [r"flux\.?1\s*(d|dev)\b", r"flux\.?1.*krea"],
     "qwen_image": [r"^qwen(?!.*edit)"],
     "ideogram4": [r"ideogram"],
+    "anima": [r"^anima$"],                                                 # Civitai: «Anima»
+    "anima_turbo": [r"^anima$"],
+    "z_image_turbo": [r"^z ?image ?turbo$", r"z-?image.*turbo"],          # Civitai: «ZImageTurbo»
+    "z_image": [r"^z ?image ?base$", r"z-?image.*base", r"^z ?image$"],     # Civitai: «ZImageBase»
     "sdxl": [r"^sdxl 1\.0$", r"^pony$", r"^illustrious$", r"^noobai$"],
 }
 

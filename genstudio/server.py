@@ -82,6 +82,9 @@ class App:
         from .bake import Baker
         self.baker = Baker(self.cfg, self.mm, self.hw)
         self.gen.baker = self.baker
+        from .describe import Describer
+        self.describer = Describer(self.cfg, self.mm, self.hw)
+        self.gen.describer = self.describer
         from .translator import Translator
         self.translator = Translator(lambda: self.cfg.models_dir, lambda: self.cfg.get("hf_token") or "")
         self.focus_cb: Callable[[], None] | None = None
@@ -1021,6 +1024,98 @@ def build_app(state: App) -> web.Application:
         except RuntimeError as e:
             return err(str(e), 409)
         return ok(job.as_dict())
+
+    # ---------- «Промпт с референса (JSON)» ----------
+    def describe_info() -> dict:
+        from . import describe as D
+        m = S.mm.model(D.MODEL_ID) or {}
+        dl = S.base_download_info(D.MODEL_ID) if m else None
+        vid = S.describer.variant()
+        sel = S.cfg.get("describe") or {}
+        keys = D.normalize_sections(sel.get("sections")) if sel.get("sections") is not None else D.default_sections()
+        detail = sel.get("detail") if sel.get("detail") in D.DETAILS else "detailed"
+        hw = S.hw()
+        variants = []
+        for v in m.get("variants") or []:
+            variants.append({"id": v["id"], "title": v.get("title", v["id"]),
+                             "installed": S.mm.variant_installed(D.MODEL_ID, v["id"]),
+                             "verdict": S.mm.verdict(m, v, hw)})
+        est = {d: S.describer.estimate(vid, keys, d) for d in D.DETAILS} if (vid or dl) else {}
+        return {"model_id": D.MODEL_ID, "name": m.get("name", ""), "installed": bool(vid), "variant": vid,
+                "variant_title": (S.mm.variant(D.MODEL_ID, vid) or {}).get("title", "") if vid else "",
+                "variants": variants, "download": dl, "sections": D.sections_view(), "groups": D.groups_view(), "selected": keys,
+                "detail": detail, "details": D.DETAILS, "notes": sel.get("notes", ""), "estimate": est,
+                "busy": S.gen.busy(), "queue": len(S.gen.queue)}
+
+    @r.get("/api/describe/info")
+    async def describe_info_h(request):
+        return ok(await asyncio.get_running_loop().run_in_executor(None, describe_info))
+
+    @r.post("/api/describe/start")
+    async def describe_start(request):
+        """{image: токен из /api/upload | path: файл из «Задач», detail, notes, sections, variant?}"""
+        from . import describe as D
+        b = await body(request)
+        token = str(b.get("image") or "")
+        if b.get("path"):
+            src = Path(str(b["path"]))
+            if not src.is_file() or not allowed_file(src):
+                return err("Файл не найден")
+            if src.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}:
+                return err("Описать можно только картинку")
+            data = src.read_bytes()
+            token = hashlib.sha1(data).hexdigest()[:20] + src.suffix.lower()
+            dest = paths.inputs_dir() / token
+            if not dest.exists():
+                dest.write_bytes(data)
+        if not token or not (paths.inputs_dir() / Path(token).name).exists():
+            return err("Загрузите картинку-референс")
+        if Path(token).suffix.lower() in {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}:
+            return err("Нужна картинка, а не видео")
+        if not S.describer.variant(b.get("variant")):
+            return err("Модель «Описание референса (Qwen3.5 VL)» не скачана")
+        keys = D.normalize_sections(b.get("sections"))
+        detail = b.get("detail") if b.get("detail") in D.DETAILS else "detailed"
+        notes = str(b.get("notes") or "")[:2000]
+        S.cfg.update({"describe": {"sections": keys, "detail": detail, "notes": notes}})
+        est = S.describer.estimate(S.describer.variant(b.get("variant")), keys, detail)
+        req = {"kind": "describe", "image": Path(token).name, "detail": detail, "notes": notes, "sections": keys,
+               "variant": b.get("variant"), "name": str(b.get("name") or "")[:120]}
+        meta = {"kind": "describe", "model_name": "Qwen3.5 VL", "mode_title": "Промпт с референса (JSON)",
+                "prompt": "Описание референса" + (f": {req['name']}" if req["name"] else ""), "photo": True,
+                "est_seconds": est.get("seconds"), "image": req["image"]}
+        req["_meta"] = meta
+        if S.gen.busy() or S.gen.queue:
+            item = S.gen.enqueue(req, meta)
+            if not S.gen.busy():
+                S.gen.kick()
+            return ok({"queued": True, "queue_id": item["id"], "position": len(S.gen.queue)})
+        try:
+            job = S.gen.start_describe(req)
+        except RuntimeError as e:
+            return err(str(e), 409)
+        return ok(job.as_dict())
+
+    @r.get("/api/describe/result")
+    async def describe_result(request):
+        res = S.describer.results.get(request.query.get("id", ""))
+        if res is None:
+            return err("Описание не найдено — создайте его ещё раз", 404)
+        return ok(res)
+
+    @r.post("/api/describe/save")
+    async def describe_save(request):
+        b = await body(request)
+        text = str(b.get("text") or "")
+        if not text.strip():
+            return err("Нечего сохранять")
+        p = S.describer.save(text, str(b.get("name") or ""))
+        if b.get("open"):
+            try:
+                open_in_explorer(p, select=True)
+            except Exception:  # noqa: BLE001
+                pass
+        return ok({"path": str(p)})
 
     @r.get("/api/custom_models")
     async def custom_models(request):

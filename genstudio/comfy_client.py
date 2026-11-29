@@ -136,8 +136,27 @@ class ComfyClient:
                         yield json.loads(msg.data)
                     except ValueError:
                         continue
+                elif msg.type == aiohttp.WSMsgType.BINARY:
+                    ev = parse_binary_text(msg.data)
+                    if ev is not None:
+                        yield ev
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                     break
+
+
+BINARY_TEXT = 3   # protocol.BinaryEventTypes.TEXT: >I тип, >I длина id узла, id узла, текст UTF-8
+
+
+def parse_binary_text(data: bytes) -> dict | None:
+    """Потоковый текст узла (TextGenerate шлёт send_progress_text по мере генерации) → {"type": "_text", ...}."""
+    try:
+        if len(data) < 8 or int.from_bytes(data[:4], "big") != BINARY_TEXT:
+            return None
+        n = int.from_bytes(data[4:8], "big")
+        node = data[8:8 + n].decode("utf-8", "replace")
+        return {"type": "_text", "data": {"node": node, "text": data[8 + n:].decode("utf-8", "replace")}}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def outputs_from_history(h: dict) -> list[dict]:

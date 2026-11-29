@@ -527,6 +527,115 @@
    "filename": "depth_anything_3_mono_large.safetensors",
    "size_gb": 1.24
   },
+  "qwen35_2b_bf16": {
+   "url": "https://huggingface.co/Comfy-Org/Qwen3.5/resolve/main/text_encoders/qwen3.5_2b_bf16.safetensors",
+   "dir": "text_encoders",
+   "filename": "qwen3.5_2b_bf16.safetensors",
+   "size_gb": 4.55
+  },
+  "qwen35_4b_bf16": {
+   "url": "https://huggingface.co/Comfy-Org/Qwen3.5/resolve/main/text_encoders/qwen3.5_4b_bf16.safetensors",
+   "dir": "text_encoders",
+   "filename": "qwen3.5_4b_bf16.safetensors",
+   "size_gb": 9.32
+  },
+  "qwen35_9b_bf16": {
+   "url": "https://huggingface.co/Comfy-Org/Qwen3.5/resolve/main/text_encoders/qwen3.5_9b_bf16.safetensors",
+   "dir": "text_encoders",
+   "filename": "qwen3.5_9b_bf16.safetensors",
+   "size_gb": 19.3
+  },
+  "qwen35_2b_abliterated": {
+   "url": "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-2B-abliterated/resolve/main/model.safetensors-00001-of-00001.safetensors",
+   "dir": "text_encoders",
+   "filename": "huihui_qwen3.5_2b_abliterated_bf16.safetensors",
+   "size_gb": 4.55,
+   "repo_url": "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-2B-abliterated"
+  },
+  "qwen35_4b_abliterated": {
+   "url": "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated/resolve/main/model-00001-of-00002.safetensors",
+   "dir": "text_encoders",
+   "filename": "huihui_qwen3.5_4b_abliterated_bf16.safetensors",
+   "size_gb": 9.08,
+   "repo_url": "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated",
+   "parts": [
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated/resolve/main/model-00001-of-00002.safetensors",
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated/resolve/main/model-00002-of-00002.safetensors"
+   ]
+  },
+  "qwen35_9b_abliterated": {
+   "url": "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-9B-abliterated/resolve/main/model.safetensors-00001-of-00004.safetensors",
+   "dir": "text_encoders",
+   "filename": "huihui_qwen3.5_9b_abliterated_bf16.safetensors",
+   "size_gb": 19.31,
+   "repo_url": "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-9B-abliterated",
+   "parts": [
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-9B-abliterated/resolve/main/model.safetensors-00001-of-00004.safetensors",
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-9B-abliterated/resolve/main/model.safetensors-00002-of-00004.safetensors",
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-9B-abliterated/resolve/main/model.safetensors-00003-of-00004.safetensors",
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-9B-abliterated/resolve/main/model.safetensors-00004-of-00004.safetensors"
+   ]
+  },
+  "zit_bf16": {
+   "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+   "dir": "diffusion_models",
+   "filename": "z_image_turbo_bf16.safetensors",
+   "size_gb": 12.31
+  },
+  "zit_int8": {
+   "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors",
+   "dir": "diffusion_models",
+   "filename": "z_image_turbo_int8_convrot.safetensors",
+   "size_gb": 6.2
+  },
+  "zit_nvfp4": {
+   "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_nvfp4.safetensors",
+   "dir": "diffusion_models",
+   "filename": "z_image_turbo_nvfp4.safetensors",
+   "size_gb": 4.51
+  },
+  "zi_bf16": {
+   "url": "https://huggingface.co/Comfy-Org/z_image/resolve/main/split_files/diffusion_models/z_image_bf16.safetensors",
+   "dir": "diffusion_models",
+   "filename": "z_image_bf16.safetensors",
+   "size_gb": 12.31
+  },
+  "zi_int8": {
+   "url": "https://huggingface.co/Comfy-Org/z_image/resolve/main/split_files/diffusion_models/z_image_int8_convrot.safetensors",
+   "dir": "diffusion_models",
+   "filename": "z_image_int8_convrot.safetensors",
+   "size_gb": 6.2
+  },
+  "zit_fun_union": {
+   "url": "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union/resolve/main/Z-Image-Turbo-Fun-Controlnet-Union.safetensors",
+   "dir": "model_patches",
+   "filename": "Z-Image-Turbo-Fun-Controlnet-Union.safetensors",
+   "size_gb": 3.1
+  },
+  "anima_base": {
+   "url": "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-base-v1.0.safetensors",
+   "dir": "diffusion_models",
+   "filename": "anima-base-v1.0.safetensors",
+   "size_gb": 4.18
+  },
+  "anima_aesthetic": {
+   "url": "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-aesthetic-v1.0.safetensors",
+   "dir": "diffusion_models",
+   "filename": "anima-aesthetic-v1.0.safetensors",
+   "size_gb": 4.18
+  },
+  "anima_turbo": {
+   "url": "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.1.safetensors",
+   "dir": "diffusion_models",
+   "filename": "anima-turbo-v1.1.safetensors",
+   "size_gb": 4.18
+  },
+  "qwen3_06b_base": {
+   "url": "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors",
+   "dir": "text_encoders",
+   "filename": "qwen_3_06b_base.safetensors",
+   "size_gb": 1.19
+  },
   "sdxl_base": {
    "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
    "dir": "checkpoints",
@@ -1522,6 +1631,576 @@
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
   {
+   "id": "z_image_turbo",
+   "name": "Z-Image-Turbo",
+   "family": "z_image",
+   "kind": "image",
+   "params_b": 6,
+   "variants": [
+    {
+     "id": "bf16",
+     "title": "BF16 (полное качество, 12,3 ГБ)",
+     "files": [
+      "zit_bf16",
+      "qwen3_4b",
+      "flux_ae"
+     ],
+     "min_vram_gb": 12,
+     "rec_vram_gb": 16,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "main_files": [
+      "zit_bf16"
+     ]
+    },
+    {
+     "id": "int8",
+     "title": "INT8 convrot (6,2 ГБ) — для 8 ГБ видеопамяти",
+     "files": [
+      "zit_int8",
+      "qwen3_4b_fp8",
+      "flux_ae"
+     ],
+     "min_vram_gb": 6,
+     "rec_vram_gb": 8,
+     "precision": "int8",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_75",
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4"
+     ],
+     "main_files": [
+      "zit_int8"
+     ]
+    },
+    {
+     "id": "nvfp4",
+     "title": "NVFP4 (4,5 ГБ) — только RTX 50 / Blackwell",
+     "files": [
+      "zit_nvfp4",
+      "qwen3_4b_fp8",
+      "flux_ae"
+     ],
+     "min_vram_gb": 5,
+     "rec_vram_gb": 8,
+     "precision": "nvfp4",
+     "arch_ok": [
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia"
+     ],
+     "arch_fast": [
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121"
+     ],
+     "main_files": [
+      "zit_nvfp4"
+     ]
+    }
+   ],
+   "extras": [
+    {
+     "id": "fun_union",
+     "title": "Fun ControlNet Union — картинка по позе/глубине/контурам примера (3,1 ГБ)",
+     "files": [
+      "zit_fun_union"
+     ],
+     "enables_modes": [
+      "control"
+     ],
+     "default_selected": false
+    },
+    {
+     "id": "tool_pose",
+     "title": "Инструмент: поза из фото/видео (SDPose)",
+     "files": [
+      "sdpose_wholebody_fp16"
+     ],
+     "enables_options": [
+      "control_preprocess:pose"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
+    },
+    {
+     "id": "tool_depth",
+     "title": "Инструмент: глубина из фото/видео (Depth Anything 3)",
+     "files": [
+      "da3_mono_large"
+     ],
+     "enables_options": [
+      "control_preprocess:depth"
+     ],
+     "default_selected": false,
+     "shared": true,
+     "group": "Инструменты"
+    }
+   ],
+   "pros": [
+    "Рекомендуется для фото на видеокартах 8 ГБ: 8 шагов без CFG — секунды на картинку (INT8)",
+    "Сильный фотореализм и кожа, хорошо рисует текст (английский и китайский)",
+    "Лицензия Apache 2.0; поза / глубина / контуры из фото-примера (Fun ControlNet Union)",
+    "Энкодер Qwen3-4B понимает длинные и структурированные промпты, в том числе JSON"
+   ],
+   "cons": [
+    "Дистиллированная: меньше разнообразия между seed, негативный промпт не работает (CFG 1)",
+    "LoRA лучше обучать на базовой Z-Image; часть LoRA для Turbo — с Civitai"
+   ],
+   "license": "Apache 2.0",
+   "default_selected": false,
+   "modes": [
+    "t2i",
+    "control"
+   ],
+   "censorship": {
+    "filter": "none",
+    "note": "Встроенного фильтра нет (подтверждено сообществом): ComfyUI запускает модель локально без модерации."
+   },
+   "supported": true,
+   "compute_dtypes": [
+    "bf16",
+    "fp16",
+    "fp32"
+   ],
+   "links": [
+    "https://huggingface.co/Comfy-Org/z_image_turbo",
+    "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
+    "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union"
+   ],
+   "perf": {
+    "rtx_spark_1024": "≈ 6–10 с (8 шагов)"
+   },
+   "prompt_lang": "multi",
+   "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
+  },
+  {
+   "id": "z_image",
+   "name": "Z-Image (базовая)",
+   "family": "z_image",
+   "kind": "image",
+   "params_b": 6,
+   "variants": [
+    {
+     "id": "bf16",
+     "title": "BF16 (полное качество, 12,3 ГБ)",
+     "files": [
+      "zi_bf16",
+      "qwen3_4b",
+      "flux_ae"
+     ],
+     "min_vram_gb": 12,
+     "rec_vram_gb": 16,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "main_files": [
+      "zi_bf16"
+     ]
+    },
+    {
+     "id": "int8",
+     "title": "INT8 convrot (6,2 ГБ) — для 8 ГБ видеопамяти",
+     "files": [
+      "zi_int8",
+      "qwen3_4b_fp8",
+      "flux_ae"
+     ],
+     "min_vram_gb": 6,
+     "rec_vram_gb": 8,
+     "precision": "int8",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_75",
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4"
+     ],
+     "main_files": [
+      "zi_int8"
+     ]
+    }
+   ],
+   "pros": [
+    "Недистиллированная: настоящий CFG и негативный промпт, больше разнообразия между seed",
+    "Лучшая основа для LoRA: обучение и подключение без потерь качества",
+    "Лицензия Apache 2.0; общие с Turbo энкодер и VAE — скачиваются один раз"
+   ],
+   "cons": [
+    "Медленнее Turbo: 25 шагов с CFG (два прохода на шаг)",
+    "Без ускорения качество кожи ниже, чем у Turbo",
+    "Реалистичный контент для взрослых рисует слабее Turbo (есть дообученные версии сообщества)"
+   ],
+   "license": "Apache 2.0",
+   "default_selected": false,
+   "modes": [
+    "t2i"
+   ],
+   "censorship": {
+    "filter": "none",
+    "note": "Фильтра цензуры нет: ComfyUI запускает модель локально без модерации. Базовые веса могут слабо знать отдельные темы; есть LoRA и дообученные версии сообщества."
+   },
+   "supported": true,
+   "compute_dtypes": [
+    "bf16",
+    "fp16",
+    "fp32"
+   ],
+   "links": [
+    "https://huggingface.co/Comfy-Org/z_image",
+    "https://huggingface.co/Tongyi-MAI/Z-Image"
+   ],
+   "perf": {
+    "rtx_spark_1024": "≈ 45–60 с (25 шагов, CFG 4)"
+   },
+   "prompt_lang": "multi",
+   "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
+  },
+  {
+   "id": "anima",
+   "name": "Anima (аниме и иллюстрация)",
+   "family": "anima",
+   "kind": "image",
+   "params_b": 2,
+   "variants": [
+    {
+     "id": "aesthetic",
+     "title": "Aesthetic v1.0 — красивый стиль по умолчанию (4,2 ГБ)",
+     "files": [
+      "anima_aesthetic",
+      "qwen3_06b_base",
+      "qwen_image_vae"
+     ],
+     "min_vram_gb": 6,
+     "rec_vram_gb": 8,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "main_files": [
+      "anima_aesthetic"
+     ]
+    },
+    {
+     "id": "base",
+     "title": "Base v1.0 — максимум гибкости, лучшая основа для LoRA (4,2 ГБ)",
+     "files": [
+      "anima_base",
+      "qwen3_06b_base",
+      "qwen_image_vae"
+     ],
+     "min_vram_gb": 6,
+     "rec_vram_gb": 8,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "main_files": [
+      "anima_base"
+     ]
+    }
+   ],
+   "pros": [
+    "Лёгкая (2B): работает на 6–8 ГБ видеопамяти",
+    "Сильная в аниме, манге и нефотореалистичной иллюстрации; понимает теги Danbooru и обычный английский",
+    "Aesthetic — готовый красивый стиль; Base — максимум разнообразия и основа для обучения LoRA; быстрая версия — отдельная модель «Anima Turbo» (8 шагов)"
+   ],
+   "cons": [
+    "Некоммерческая лицензия: саму модель нельзя использовать в коммерческих сервисах и продуктах без отдельной лицензии (готовые картинки продавать можно)",
+    "Аниме и иллюстрация — не для фотореализма",
+    "Энкодер Qwen3-0.6B: русский понимает слабо — пишите по-английски"
+   ],
+   "license": "CircleStone Labs Non-Commercial",
+   "default_selected": false,
+   "modes": [
+    "t2i"
+   ],
+   "censorship": {
+    "filter": "none",
+    "note": "Фильтра цензуры нет. Но в обучающих данных (Danbooru) много картинок с мозаикой и чёрными полосами — модель иногда сама их рисует. Добавьте в промпт тег «uncensored», а в негатив — «censored, mosaic censoring, bar censor» (в приложении уже в негативе по умолчанию)."
+   },
+   "supported": true,
+   "compute_dtypes": [
+    "bf16",
+    "fp16",
+    "fp32"
+   ],
+   "links": [
+    "https://huggingface.co/circlestone-labs/Anima"
+   ],
+   "perf": {
+    "rtx_spark_1024": "≈ 15–25 с (30 шагов, CFG 4)"
+   },
+   "prompt_lang": "en_better",
+   "prompt_lang_note": "Anima: теги Danbooru через запятую (строчными, без «_») и/или 2+ предложения по-английски; в начало можно «masterpiece, best quality, score_7, safe,», художника — через @."
+  },
+  {
+   "id": "anima_turbo",
+   "name": "Anima Turbo (8 шагов)",
+   "family": "anima",
+   "kind": "image",
+   "params_b": 2,
+   "variants": [
+    {
+     "id": "turbo",
+     "title": "Turbo v1.1 (4,2 ГБ)",
+     "files": [
+      "anima_turbo",
+      "qwen3_06b_base",
+      "qwen_image_vae"
+     ],
+     "min_vram_gb": 6,
+     "rec_vram_gb": 8,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "main_files": [
+      "anima_turbo"
+     ]
+    }
+   ],
+   "pros": [
+    "Дистиллированная Anima: 8 шагов без CFG — в 6–8 раз быстрее базовой; авторы советуют начинать с неё",
+    "Стабильный сильный стиль по умолчанию; общие с Anima энкодер и VAE"
+   ],
+   "cons": [
+    "Меньше разнообразия, негативный промпт не действует (CFG 1)",
+    "Некоммерческая лицензия: саму модель нельзя использовать в коммерческих сервисах и продуктах без отдельной лицензии (готовые картинки продавать можно)",
+    "Аниме и иллюстрация — не для фотореализма",
+    "Энкодер Qwen3-0.6B: русский понимает слабо — пишите по-английски"
+   ],
+   "license": "CircleStone Labs Non-Commercial",
+   "default_selected": false,
+   "modes": [
+    "t2i"
+   ],
+   "censorship": {
+    "filter": "none",
+    "note": "Фильтра цензуры нет. Но в обучающих данных (Danbooru) много картинок с мозаикой и чёрными полосами — модель иногда сама их рисует. Добавьте в промпт тег «uncensored», а в негатив — «censored, mosaic censoring, bar censor» (в приложении уже в негативе по умолчанию)."
+   },
+   "supported": true,
+   "compute_dtypes": [
+    "bf16",
+    "fp16",
+    "fp32"
+   ],
+   "links": [
+    "https://huggingface.co/circlestone-labs/Anima"
+   ],
+   "perf": {
+    "rtx_spark_1024": "≈ 3–5 с (8 шагов)"
+   },
+   "prompt_lang": "en_better",
+   "prompt_lang_note": "Anima: теги Danbooru через запятую (строчными, без «_») и/или 2+ предложения по-английски; художника — через @."
+  },
+  {
    "id": "krea2_turbo",
    "name": "Krea 2 Turbo",
    "family": "krea2",
@@ -2351,7 +3030,7 @@
    ],
    "censorship": {
     "filter": "none",
-    "note": "Фильтра цензуры нет: ComfyUI запускает модель локально без модерации. Базовые веса могут слабо знать отдельные темы; есть LoRA и дообученные версии сообщества."
+    "note": "Встроенного фильтра нет (подтверждено сообществом): ComfyUI запускает модель локально без модерации."
    },
    "supported": true,
    "compute_dtypes": [
@@ -2618,6 +3297,328 @@
    },
    "prompt_lang": "en_only",
    "prompt_lang_note": "SDXL (CLIP) понимает только английский — переведите промпт."
+  },
+  {
+   "id": "qwen35_vl_describe",
+   "name": "Описание референса (Qwen3.5 VL)",
+   "family": "qwen35",
+   "kind": "describe",
+   "params_b": 4,
+   "variants": [
+    {
+     "id": "4b_free",
+     "title": "4B без цензуры — рекомендуется (9,1 ГБ, huihui abliterated)",
+     "files": [
+      "qwen35_4b_abliterated"
+     ],
+     "min_vram_gb": 8,
+     "rec_vram_gb": 12,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "note": "Описывает всё в кадре, включая обнажённую натуру и сцены для взрослых, без отказов и смягчений. Скачивается двумя частями и склеивается в один файл (нужно вдвое больше места на время загрузки).",
+     "main_files": [
+      "qwen35_4b_abliterated"
+     ],
+     "uncensored": true
+    },
+    {
+     "id": "2b_free",
+     "title": "2B без цензуры — для слабого железа (4,6 ГБ)",
+     "files": [
+      "qwen35_2b_abliterated"
+     ],
+     "min_vram_gb": 4,
+     "rec_vram_gb": 6,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "note": "Без отказов и смягчений; детали описывает проще, чем 4B.",
+     "main_files": [
+      "qwen35_2b_abliterated"
+     ],
+     "uncensored": true
+    },
+    {
+     "id": "9b_free",
+     "title": "9B без цензуры — точнее, для мощных видеокарт (19,3 ГБ)",
+     "files": [
+      "qwen35_9b_abliterated"
+     ],
+     "min_vram_gb": 16,
+     "rec_vram_gb": 24,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "note": "Без отказов; скачивается четырьмя частями и склеивается в один файл.",
+     "main_files": [
+      "qwen35_9b_abliterated"
+     ],
+     "uncensored": true
+    },
+    {
+     "id": "4b",
+     "title": "4B стандартная (9,3 ГБ, Comfy-Org)",
+     "files": [
+      "qwen35_4b_bf16"
+     ],
+     "min_vram_gb": 8,
+     "rec_vram_gb": 12,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "note": "Официальная Qwen3.5: может отказываться или смягчать описание откровенных фото.",
+     "main_files": [
+      "qwen35_4b_bf16"
+     ]
+    },
+    {
+     "id": "2b",
+     "title": "2B стандартная (4,6 ГБ)",
+     "files": [
+      "qwen35_2b_bf16"
+     ],
+     "min_vram_gb": 4,
+     "rec_vram_gb": 6,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "note": "Официальная Qwen3.5: может отказываться или смягчать описание откровенных фото.",
+     "main_files": [
+      "qwen35_2b_bf16"
+     ]
+    },
+    {
+     "id": "9b",
+     "title": "9B стандартная (19,3 ГБ)",
+     "files": [
+      "qwen35_9b_bf16"
+     ],
+     "min_vram_gb": 16,
+     "rec_vram_gb": 24,
+     "precision": "bf16",
+     "arch_ok": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_87",
+      "sm_89",
+      "sm_90",
+      "sm_100",
+      "sm_103",
+      "sm_120",
+      "sm_121"
+     ],
+     "vendors": [
+      "nvidia",
+      "amd",
+      "intel",
+      "cpu"
+     ],
+     "arch_fast": [
+      "nvidia:sm_80",
+      "nvidia:sm_86",
+      "nvidia:sm_87",
+      "nvidia:sm_89",
+      "nvidia:sm_90",
+      "nvidia:sm_100",
+      "nvidia:sm_103",
+      "nvidia:sm_120",
+      "nvidia:sm_121",
+      "amd:rdna3",
+      "amd:rdna4",
+      "intel:xe"
+     ],
+     "note": "Официальная Qwen3.5: может отказываться или смягчать описание откровенных фото.",
+     "main_files": [
+      "qwen35_9b_bf16"
+     ]
+    }
+   ],
+   "pros": [
+    "По фото-референсу пишет дизайн-скрипт на английском в JSON: свет, кадр, поза, одежда, волосы, цвет и грейдинг — готовый промпт для генерации",
+    "Варианты «без цензуры» (huihui abliterated) описывают всё в кадре, включая обнажённую натуру, без отказов; визуальная часть модели та же, что у оригинала",
+    "Разделы описания выбираются галочками; работает локально, без интернета; лицензия Apache 2.0"
+   ],
+   "cons": [
+    "Оценки фокусного расстояния, температуры света и плёнки — приблизительные",
+    "«Без цензуры» — сообщество, не Qwen: качество чуть ниже оригинала, 4B/9B скачиваются частями",
+    "2B заметно проще описывает детали; 9B требует 24 ГБ видеопамяти; на процессоре — минуты"
+   ],
+   "license": "Apache 2.0",
+   "default_selected": false,
+   "modes": [],
+   "censorship": {
+    "filter": "none",
+    "note": "Фильтра в приложении нет. Варианты «без цензуры» (abliterated) не отказываются описывать откровенные кадры; «стандартные» (официальная Qwen3.5) могут уклоняться."
+   },
+   "supported": true,
+   "compute_dtypes": [
+    "bf16",
+    "fp16",
+    "fp32"
+   ],
+   "links": [
+    "https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated",
+    "https://huggingface.co/Comfy-Org/Qwen3.5",
+    "https://huggingface.co/Qwen/Qwen3.5-4B",
+    "https://docs.comfy.org/tutorials/llm/qwen/qwen3_5"
+   ],
+   "perf": {
+    "rtx_spark_describe": "≈ 15–40 с (4B)"
+   },
+   "prompt_lang": "multi",
+   "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   }
  ],
  "tools": [

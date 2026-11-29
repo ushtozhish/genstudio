@@ -106,3 +106,11 @@ build_preprocess(kind, files, params, installed_files) -> dict   # граф «т
 - API: `GET /api/bake/options`, `POST /api/bake/plan`, `POST /api/bake/start`, `GET /api/models/base_info?model_id=`, `POST /api/models/download_base {model_id}`,
   `POST /api/custom_models/remove {id, delete_files}`; `/api/loras` дополнен `for_model_name/for_model_installed/for_model_download`;
   `/api/generate` принимает `params.custom_id` (сервер подставляет model_file/model_file_low/variant и проверяет режимы своих весов).
+
+## «Промпт с референса (JSON)» (дополнение)
+- Модель каталога `qwen35_vl_describe` (kind "describe", modes []): Qwen3.5 VL, варианты 2B/4B/9B «без цензуры» (huihui-ai abliterated,
+  4B/9B — шарды, загрузчик склеивает их `downloader.merge_safetensors`; `files[..].parts`) и стандартные Comfy-Org. В «Создать» не показывается.
+- `workflows.build_describe(params, files, installed)` → `(prompt, out_node)`: LoadImage → ImageScaleToTotalPixels → CLIPLoader(type stable_diffusion)
+  → TextGenerateV2(images.image1, system_prompt) → PreviewAny (текст в /history: outputs[out_node]["text"]).
+- `genstudio/describe.py`: разделы (группы, галочки) → схема и системный промпт; разбор/ремонт JSON; Describer (job.kind "describe" в общей очереди).
+- API: `GET /api/describe/info`, `POST /api/describe/start {image|path, detail, notes, sections}`, `GET /api/describe/result?id=`, `POST /api/describe/save {text, name, open}`.

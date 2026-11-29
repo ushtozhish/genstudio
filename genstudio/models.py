@@ -326,6 +326,8 @@ class ModelManager:
             return {"level": level, "text": self.TEXT[level], "reason": reason}
         if cap.get("level") == "no":
             return out("no", cap.get("reason", ""))
+        if model.get("kind") == "describe":
+            return self._describe_verdict(variant, hw, out)
         if not gpu or hw.get("engine_flavor") == "cpu":
             if ram * 0.8 >= size_gb + 6:
                 return out("slow", "нет подходящей видеокарты — расчёт на процессоре")
@@ -368,6 +370,22 @@ class ModelManager:
             reasons.append("на AMD/Intel заметно медленнее, чем на NVIDIA")
         return out(level, "; ".join(reasons))
 
+    def _describe_verdict(self, variant: dict, hw: dict, out):
+        """«Описание референса»: по оценщику генерации текста (вся модель в видеопамяти / подкачка / процессор)."""
+        try:
+            from .hardware import summary_for_estimator
+            r = _est().describe_estimate(variant, summary_for_estimator(hw), 1500)
+        except Exception:  # noqa: BLE001
+            return out("ok", "")
+        sec = r.get("seconds")
+        tail = f"≈ {sec / 60:.0f} мин на описание" if sec and sec >= 90 else (f"≈ {sec:.0f} с на описание" if sec else "")
+        gpu = hw.get("gpu") or {}
+        if r["fits"] == "no":
+            return out("no", r.get("reason", ""))
+        if not gpu or hw.get("engine_flavor") == "cpu" or (summary_for_estimator(hw).get("cpu_only")):
+            return out("slow", "; ".join(x for x in (r.get("reason", ""), tail) if x))
+        return out(r["fits"], "; ".join(x for x in (r.get("reason", ""), tail) if x))
+
     def _estimator_fit(self, model: dict, variant: dict, hw: dict):
         """Вердикт по оценщику (учитывает, какие файлы реально в памяти одновременно): (level, reason) или None."""
         try:
@@ -389,6 +407,12 @@ class ModelManager:
         return fits, r.get("reason") or ""
 
     def best_variant(self, model: dict, hw: dict) -> str | None:
+        if model.get("kind") == "describe":
+            try:
+                from .hardware import summary_for_estimator
+                return _est().pick_describe_variant(model, summary_for_estimator(hw))[0]
+            except Exception:  # noqa: BLE001
+                log.exception("выбор варианта описания")
         try:
             from .hardware import summary_for_estimator
             pv = getattr(_est(), "pick_variant", None)
@@ -610,7 +634,7 @@ class ModelManager:
     def installed_models(self) -> list[dict]:
         res = []
         for m in self.catalog().get("models", []):
-            if not m.get("variants") or m.get("supported") is False:
+            if not m.get("variants") or m.get("supported") is False or m.get("kind") == "describe":
                 continue
             vid = self.installed_variant(m["id"])
             if not vid:

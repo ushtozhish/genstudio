@@ -177,6 +177,52 @@ F("ltx23_ic_union_lora", "loras", HF + "Lightricks/LTX-2.3-22b-IC-LoRA-Union-Con
 F("sdpose_wholebody_fp16", "checkpoints", HF + "Comfy-Org/SDPose/resolve/main/checkpoints/sdpose_wholebody_fp16.safetensors", 1.79)
 F("da3_mono_large", "geometry_estimation", HF + "Comfy-Org/Depth-Anything-3/resolve/main/geometry_estimation/"
   "depth_anything_3_mono_large.safetensors", 1.24)
+# Описание референса (Qwen3.5 VL — модель с «глазами»: текст + картинки; TextGenerateV2 в ComfyUI)
+Q35 = HF + "Comfy-Org/Qwen3.5/resolve/main/text_encoders/"
+F("qwen35_2b_bf16", "text_encoders", Q35 + "qwen3.5_2b_bf16.safetensors", 4.55)
+F("qwen35_4b_bf16", "text_encoders", Q35 + "qwen3.5_4b_bf16.safetensors", 9.32)
+F("qwen35_9b_bf16", "text_encoders", Q35 + "qwen3.5_9b_bf16.safetensors", 19.3)
+# Без цензуры: huihui-ai abliterated (Apache 2.0) — языковая часть «отучена» отказывать, визуальный энкодер не тронут.
+# Ключи (model.safetensors.index.json, проверено 2026-11-29): model.language_model.* (A_log/linear_attn — так sd.py
+# узнаёт Qwen3.5), model.visual.* (24 блока у 2B/4B, 27 у 9B), mtp.* у 2B/9B, lm_head.weight у 9B. 4B и 9B выложены
+# шардами — загрузчик качает части и склеивает их в один .safetensors (downloader.merge_safetensors).
+HH = HF + "huihui-ai/Huihui-Qwen3.5-{}-abliterated/resolve/main/"
+
+
+def F_parts(fid, d, filename, urls, size_gb, repo_url):
+    files[fid] = {"url": urls[0], "dir": d, "filename": filename, "size_gb": size_gb, "repo_url": repo_url}
+    if len(urls) > 1:
+        files[fid]["parts"] = list(urls)
+    return fid
+
+
+F_parts("qwen35_2b_abliterated", "text_encoders", "huihui_qwen3.5_2b_abliterated_bf16.safetensors",
+        [HH.format("2B") + "model.safetensors-00001-of-00001.safetensors"], 4.55,
+        HF + "huihui-ai/Huihui-Qwen3.5-2B-abliterated")
+F_parts("qwen35_4b_abliterated", "text_encoders", "huihui_qwen3.5_4b_abliterated_bf16.safetensors",
+        [HH.format("4B") + f"model-0000{i}-of-00002.safetensors" for i in (1, 2)], 9.08,
+        HF + "huihui-ai/Huihui-Qwen3.5-4B-abliterated")
+F_parts("qwen35_9b_abliterated", "text_encoders", "huihui_qwen3.5_9b_abliterated_bf16.safetensors",
+        [HH.format("9B") + f"model.safetensors-0000{i}-of-00004.safetensors" for i in (1, 2, 3, 4)], 19.31,
+        HF + "huihui-ai/Huihui-Qwen3.5-9B-abliterated")
+# Z-Image (Tongyi-MAI): Comfy-Org repack; энкодер qwen_3_4b и VAE ae — те же файлы (одинаковый sha256 LFS), что уже
+# есть в каталоге (qwen3_4b / qwen3_4b_fp8 из z_image_turbo, flux_ae из Lumina) — не качаются повторно.
+ZT = HF + "Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/"
+ZB = HF + "Comfy-Org/z_image/resolve/main/split_files/diffusion_models/"
+F("zit_bf16", "diffusion_models", ZT + "z_image_turbo_bf16.safetensors", 12.31)
+F("zit_int8", "diffusion_models", ZT + "z_image_turbo_int8_convrot.safetensors", 6.20)
+F("zit_nvfp4", "diffusion_models", ZT + "z_image_turbo_nvfp4.safetensors", 4.51)
+F("zi_bf16", "diffusion_models", ZB + "z_image_bf16.safetensors", 12.31)
+F("zi_int8", "diffusion_models", ZB + "z_image_int8_convrot.safetensors", 6.20)
+F("zit_fun_union", "model_patches", HF + "alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union/resolve/main/"
+  "Z-Image-Turbo-Fun-Controlnet-Union.safetensors", 3.10)
+# Anima (CircleStone Labs + Comfy Org, 2B, на базе Cosmos-Predict2-2B): VAE — тот же файл, что qwen_image_vae
+# (одинаковый sha256 LFS у Comfy-Org/Krea-2 и circlestone-labs/Anima) — не качается повторно.
+AN = HF + "circlestone-labs/Anima/resolve/main/split_files/"
+F("anima_base", "diffusion_models", AN + "diffusion_models/anima-base-v1.0.safetensors", 4.18)
+F("anima_aesthetic", "diffusion_models", AN + "diffusion_models/anima-aesthetic-v1.0.safetensors", 4.18)
+F("anima_turbo", "diffusion_models", AN + "diffusion_models/anima-turbo-v1.1.safetensors", 4.18)
+F("qwen3_06b_base", "text_encoders", AN + "text_encoders/qwen_3_06b_base.safetensors", 1.19)
 # SDXL
 F("sdxl_base", "checkpoints", HF + "stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors", 6.94)
 
@@ -368,6 +414,85 @@ models.append({
 
 # ===================== ФОТО =====================
 models.append({
+    "id": "z_image_turbo", "name": "Z-Image-Turbo", "family": "z_image", "kind": "image", "params_b": 6,
+    "variants": [
+        V("bf16", "BF16 (полное качество, 12,3 ГБ)", ["zit_bf16", "qwen3_4b", "flux_ae"], 12, 16, "bf16", main=["zit_bf16"]),
+        V("int8", "INT8 convrot (6,2 ГБ) — для 8 ГБ видеопамяти", ["zit_int8", "qwen3_4b_fp8", "flux_ae"], 6, 8, "int8",
+          main=["zit_int8"]),
+        V("nvfp4", "NVFP4 (4,5 ГБ) — только RTX 50 / Blackwell", ["zit_nvfp4", "qwen3_4b_fp8", "flux_ae"], 5, 8, "nvfp4",
+          main=["zit_nvfp4"], arch_ok=["sm_100", "sm_103", "sm_120", "sm_121"], vendors=["nvidia"]),
+    ],
+    "extras": [{"id": "fun_union", "title": "Fun ControlNet Union — картинка по позе/глубине/контурам примера (3,1 ГБ)",
+                "files": ["zit_fun_union"], "enables_modes": ["control"], "default_selected": False}] + tools(),
+    "pros": ["Рекомендуется для фото на видеокартах 8 ГБ: 8 шагов без CFG — секунды на картинку (INT8)",
+             "Сильный фотореализм и кожа, хорошо рисует текст (английский и китайский)",
+             "Лицензия Apache 2.0; поза / глубина / контуры из фото-примера (Fun ControlNet Union)",
+             "Энкодер Qwen3-4B понимает длинные и структурированные промпты, в том числе JSON"],
+    "cons": ["Дистиллированная: меньше разнообразия между seed, негативный промпт не работает (CFG 1)",
+             "LoRA лучше обучать на базовой Z-Image; часть LoRA для Turbo — с Civitai"],
+    "license": "Apache 2.0", "default_selected": False, "modes": ["t2i", "control"],
+    "censorship": {"filter": "none", "note": "Встроенного фильтра нет (подтверждено сообществом): ComfyUI запускает "
+                                            "модель локально без модерации."}, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
+    "links": [HF + "Comfy-Org/z_image_turbo", HF + "Tongyi-MAI/Z-Image-Turbo",
+              HF + "alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union"],
+    "perf": {"rtx_spark_1024": "≈ 6–10 с (8 шагов)"},
+})
+models.append({
+    "id": "z_image", "name": "Z-Image (базовая)", "family": "z_image", "kind": "image", "params_b": 6,
+    "variants": [
+        V("bf16", "BF16 (полное качество, 12,3 ГБ)", ["zi_bf16", "qwen3_4b", "flux_ae"], 12, 16, "bf16", main=["zi_bf16"]),
+        V("int8", "INT8 convrot (6,2 ГБ) — для 8 ГБ видеопамяти", ["zi_int8", "qwen3_4b_fp8", "flux_ae"], 6, 8, "int8",
+          main=["zi_int8"]),
+    ],
+    "pros": ["Недистиллированная: настоящий CFG и негативный промпт, больше разнообразия между seed",
+             "Лучшая основа для LoRA: обучение и подключение без потерь качества",
+             "Лицензия Apache 2.0; общие с Turbo энкодер и VAE — скачиваются один раз"],
+    "cons": ["Медленнее Turbo: 25 шагов с CFG (два прохода на шаг)", "Без ускорения качество кожи ниже, чем у Turbo",
+             "Реалистичный контент для взрослых рисует слабее Turbo (есть дообученные версии сообщества)"],
+    "license": "Apache 2.0", "default_selected": False, "modes": ["t2i"],
+    "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
+    "links": [HF + "Comfy-Org/z_image", HF + "Tongyi-MAI/Z-Image"],
+    "perf": {"rtx_spark_1024": "≈ 45–60 с (25 шагов, CFG 4)"},
+})
+ANIMA_LIC = "CircleStone Labs Non-Commercial"
+ANIMA_CENSOR = {"filter": "none",
+                "note": "Фильтра цензуры нет. Но в обучающих данных (Danbooru) много картинок с мозаикой и чёрными "
+                        "полосами — модель иногда сама их рисует. Добавьте в промпт тег «uncensored», а в негатив — "
+                        "«censored, mosaic censoring, bar censor» (в приложении уже в негативе по умолчанию)."}
+ANIMA_CONS = ["Некоммерческая лицензия: саму модель нельзя использовать в коммерческих сервисах и продуктах "
+              "без отдельной лицензии (готовые картинки продавать можно)",
+              "Аниме и иллюстрация — не для фотореализма", "Энкодер Qwen3-0.6B: русский понимает слабо — пишите по-английски"]
+models.append({
+    "id": "anima", "name": "Anima (аниме и иллюстрация)", "family": "anima", "kind": "image", "params_b": 2,
+    "variants": [
+        V("aesthetic", "Aesthetic v1.0 — красивый стиль по умолчанию (4,2 ГБ)", ["anima_aesthetic", "qwen3_06b_base",
+          "qwen_image_vae"], 6, 8, "bf16", main=["anima_aesthetic"]),
+        V("base", "Base v1.0 — максимум гибкости, лучшая основа для LoRA (4,2 ГБ)", ["anima_base", "qwen3_06b_base",
+          "qwen_image_vae"], 6, 8, "bf16", main=["anima_base"]),
+    ],
+    "pros": ["Лёгкая (2B): работает на 6–8 ГБ видеопамяти",
+             "Сильная в аниме, манге и нефотореалистичной иллюстрации; понимает теги Danbooru и обычный английский",
+             "Aesthetic — готовый красивый стиль; Base — максимум разнообразия и основа для обучения LoRA; "
+             "быстрая версия — отдельная модель «Anima Turbo» (8 шагов)"],
+    "cons": ANIMA_CONS,
+    "license": ANIMA_LIC, "default_selected": False, "modes": ["t2i"],
+    "censorship": ANIMA_CENSOR, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
+    "links": [HF + "circlestone-labs/Anima"],
+    "perf": {"rtx_spark_1024": "≈ 15–25 с (30 шагов, CFG 4)"},
+})
+models.append({
+    "id": "anima_turbo", "name": "Anima Turbo (8 шагов)", "family": "anima", "kind": "image", "params_b": 2,
+    "variants": [V("turbo", "Turbo v1.1 (4,2 ГБ)", ["anima_turbo", "qwen3_06b_base", "qwen_image_vae"], 6, 8, "bf16",
+                   main=["anima_turbo"])],
+    "pros": ["Дистиллированная Anima: 8 шагов без CFG — в 6–8 раз быстрее базовой; авторы советуют начинать с неё",
+             "Стабильный сильный стиль по умолчанию; общие с Anima энкодер и VAE"],
+    "cons": ["Меньше разнообразия, негативный промпт не действует (CFG 1)"] + ANIMA_CONS,
+    "license": ANIMA_LIC, "default_selected": False, "modes": ["t2i"],
+    "censorship": ANIMA_CENSOR, "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
+    "links": [HF + "circlestone-labs/Anima"],
+    "perf": {"rtx_spark_1024": "≈ 3–5 с (8 шагов)"},
+})
+models.append({
     "id": "krea2_turbo", "name": "Krea 2 Turbo", "family": "krea2", "kind": "image", "params_b": 12,
     "variants": [
         V("fp8", "FP8 scaled", ["krea2_turbo_fp8", "qwen3vl_4b_fp8", "qwen_image_vae"], 10, 16, "fp8", main=["krea2_turbo_fp8"]),
@@ -462,7 +587,8 @@ models.append({
     "cons": ["20B — тяжёлая: FP8 — 20,4 ГБ плюс энкодер 9,4 ГБ",
              "На RTX 20/GTX 16 — FP32-вычисления (нет BF16), медленно"],
     "license": "Apache 2.0", "default_selected": False, "modes": ["t2i", "control"],
-    "censorship": NOFILTER, "supported": True, "compute_dtypes": ["bf16", "fp32"],
+    "censorship": {"filter": "none", "note": "Встроенного фильтра нет (подтверждено сообществом): ComfyUI запускает "
+                                            "модель локально без модерации."}, "supported": True, "compute_dtypes": ["bf16", "fp32"],
     "links": [HF + "Comfy-Org/Qwen-Image_ComfyUI"], "perf": {"rtx_spark_1024": "≈ 55–60 с (50 шагов)"},
 })
 models.append({
@@ -509,6 +635,47 @@ models.append({
     "perf": {"rtx_spark_1024": "≈ 11 с (30 шагов)"},
 })
 
+# ===================== ИНСТРУМЕНТЫ =====================
+models.append({
+    "id": "qwen35_vl_describe", "name": "Описание референса (Qwen3.5 VL)", "family": "qwen35", "kind": "describe",
+    "params_b": 4,
+    "variants": [
+        dict(V("4b_free", "4B без цензуры — рекомендуется (9,1 ГБ, huihui abliterated)", ["qwen35_4b_abliterated"],
+               8, 12, "bf16", main=["qwen35_4b_abliterated"],
+               note="Описывает всё в кадре, включая обнажённую натуру и сцены для взрослых, без отказов и "
+                    "смягчений. Скачивается двумя частями и склеивается в один файл (нужно вдвое больше места "
+                    "на время загрузки)."), uncensored=True),
+        dict(V("2b_free", "2B без цензуры — для слабого железа (4,6 ГБ)", ["qwen35_2b_abliterated"], 4, 6, "bf16",
+               main=["qwen35_2b_abliterated"], note="Без отказов и смягчений; детали описывает проще, чем 4B."),
+             uncensored=True),
+        dict(V("9b_free", "9B без цензуры — точнее, для мощных видеокарт (19,3 ГБ)", ["qwen35_9b_abliterated"],
+               16, 24, "bf16", main=["qwen35_9b_abliterated"],
+               note="Без отказов; скачивается четырьмя частями и склеивается в один файл."), uncensored=True),
+        V("4b", "4B стандартная (9,3 ГБ, Comfy-Org)", ["qwen35_4b_bf16"], 8, 12, "bf16", main=["qwen35_4b_bf16"],
+          note="Официальная Qwen3.5: может отказываться или смягчать описание откровенных фото."),
+        V("2b", "2B стандартная (4,6 ГБ)", ["qwen35_2b_bf16"], 4, 6, "bf16", main=["qwen35_2b_bf16"],
+          note="Официальная Qwen3.5: может отказываться или смягчать описание откровенных фото."),
+        V("9b", "9B стандартная (19,3 ГБ)", ["qwen35_9b_bf16"], 16, 24, "bf16", main=["qwen35_9b_bf16"],
+          note="Официальная Qwen3.5: может отказываться или смягчать описание откровенных фото."),
+    ],
+    "pros": ["По фото-референсу пишет дизайн-скрипт на английском в JSON: свет, кадр, поза, одежда, волосы, "
+             "цвет и грейдинг — готовый промпт для генерации",
+             "Варианты «без цензуры» (huihui abliterated) описывают всё в кадре, включая обнажённую натуру, без "
+             "отказов; визуальная часть модели та же, что у оригинала",
+             "Разделы описания выбираются галочками; работает локально, без интернета; лицензия Apache 2.0"],
+    "cons": ["Оценки фокусного расстояния, температуры света и плёнки — приблизительные",
+             "«Без цензуры» — сообщество, не Qwen: качество чуть ниже оригинала, 4B/9B скачиваются частями",
+             "2B заметно проще описывает детали; 9B требует 24 ГБ видеопамяти; на процессоре — минуты"],
+    "license": "Apache 2.0", "default_selected": False, "modes": [],
+    "censorship": {"filter": "none",
+                   "note": "Фильтра в приложении нет. Варианты «без цензуры» (abliterated) не отказываются описывать "
+                           "откровенные кадры; «стандартные» (официальная Qwen3.5) могут уклоняться."},
+    "supported": True, "compute_dtypes": ["bf16", "fp16", "fp32"],
+    "links": [HF + "huihui-ai/Huihui-Qwen3.5-4B-abliterated", HF + "Comfy-Org/Qwen3.5", HF + "Qwen/Qwen3.5-4B",
+              "https://docs.comfy.org/tutorials/llm/qwen/qwen3_5"],
+    "perf": {"rtx_spark_describe": "≈ 15–40 с (4B)"},
+})
+
 for _fid, _est in EST.items():
     if files[_fid].get("size_gb") is None:
         files[_fid]["est_size_gb"] = _est
@@ -517,6 +684,10 @@ for _fid, _est in EST.items():
 PROMPT_LANG = {
     "sdxl": ("en_only", "SDXL (CLIP) понимает только английский — переведите промпт."),
     "flux1_dev": ("en_only", "FLUX.1 (T5) почти не понимает русский — переведите промпт."),
+    "anima": ("en_better", "Anima: теги Danbooru через запятую (строчными, без «_») и/или 2+ предложения по-английски; "
+                           "в начало можно «masterpiece, best quality, score_7, safe,», художника — через @."),
+    "anima_turbo": ("en_better", "Anima: теги Danbooru через запятую (строчными, без «_») и/или 2+ предложения "
+                                 "по-английски; художника — через @."),
     "wan22_ti2v_5b": ("en_better", "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."),
     "wan22_14b": ("en_better", "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."),
 }

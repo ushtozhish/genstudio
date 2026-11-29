@@ -172,7 +172,7 @@ class Baker:
         wf = _wf()
         models = []
         for m in self.mm.catalog().get("models", []):
-            if not m.get("variants") or not self.mm.installed_variant(m["id"]):
+            if not m.get("variants") or not self.mm.installed_variant(m["id"]) or m.get("kind") == "describe":
                 continue
             variants = []
             for v in m["variants"]:

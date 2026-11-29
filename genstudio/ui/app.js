@@ -173,6 +173,9 @@ const S = {
   boot: null, hw: null, settings: null, installed: [], catalog: null, live: null, history: [], histShown: 60,
   loras: [], job: null, lastJobId: null, lastJobStatus: null, currentOutput: null,
 };
+// «Промпт с референса (JSON)» — состояние окна
+const DS = { isOpen: false, info: null, token: null, name: "", path: null, detail: "detailed", notes: "", sel: null,
+  jobId: null, result: null, refs: null };
 let F = {
   model: "", custom: "", mode: "", prompt: "", negative: "", preset: "480p", orient: "h", width: 832, height: 480,
   seconds: 2, photo: false, steps: 20, cfg: 5, fps: 24, seed: 0, seedRandom: true, teCpu: null, loras: [], files: {}, filesMeta: {}, opts: {}, negAuto: "",
@@ -499,9 +502,9 @@ $("#seed").addEventListener("input", (e) => { F.seed = Math.max(0, Math.floor(+e
 $("#seedRandom").onchange = (e) => { F.seedRandom = e.target.checked; $("#seed").disabled = F.seedRandom; saveUi(); };
 $("#seedDice").onclick = () => { F.seed = Math.floor(Math.random() * 2 ** 32); F.seedRandom = false; writeForm(); saveUi(); };
 $("#seedCopy").onclick = () => copyText(String(F.seed));
-function copyText(t) {
-  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Скопировано: " + t, "ok")).catch(() => {
-    const ta = h("textarea", {}, t); document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast("Скопировано: " + t, "ok");
+function copyText(t, shown) {
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Скопировано: " + (shown ?? t), "ok")).catch(() => {
+    const ta = h("textarea", {}, t); document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast("Скопировано: " + (shown ?? t), "ok");
   });
 }
 
@@ -981,7 +984,8 @@ function renderJob(job) {
   prog.classList.toggle("indet", indet);
   bar.style.width = (job.percent || 0) + "%";
   const bakeJ = job.kind === "bake";
-  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : "") + (job.phase || "");
+  const descJ = job.kind === "describe";
+  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : descJ ? "Описание референса: " : "") + (job.phase || "");
   $("#progEta").textContent = active ? `прошло ${fmtClock(job.elapsed)}` + (job.eta !== null && job.eta !== undefined ? ` · осталось ${fmtDur(job.eta)}` : "") : "";
   const ge = $("#genError");
   if (job.status === "error" && job.error) { ge.textContent = job.error; setVisible(ge, true); } else if (active) setVisible(ge, false);
@@ -998,12 +1002,15 @@ function renderJob(job) {
       }
       estimate();
     }
+    if (descJ && job.status === "done" && was && was !== "done" && !DS.isOpen) toast("Описание референса готово — откройте его в «Задачах»", "ok");
+    if (descJ && job.status === "error" && was && was !== "error" && !DS.isOpen) toast("Описание референса не удалось: " + job.error, "err");
     if (job.status === "error" && was && was !== "error" && calib) toast("Замер не удался: " + job.error, "err");
     if (job.status === "error" && was && was !== "error" && bakeJ) toast("Вшивание LoRA не удалось: " + job.error, "err");
   }
   const ci = $("#calibInfo");
   if (calib && ci) ci.textContent = active ? `Идёт замер ${job.calib_index}/${job.calib_total}: ${job.phase}` : job.status === "done" ? "Замер завершён." : job.error || "";
   updateGenButton();
+  if (DS.isOpen) describeLive(job);
 }
 
 // ---------- превью и лайтбокс ----------
@@ -1090,6 +1097,7 @@ function renderHistory() {
         h("button", { class: "btn small", onclick: () => rerun(it), title: "Загрузить эти настройки в форму" }, "Повторить"),
         h("button", { class: "btn small", onclick: () => copyText(String(p.seed)), title: "Скопировать seed" }, "Seed"),
         o ? h("button", { class: "btn small", onclick: () => api("/api/open", { path: o.path, select: true }) }, "Папка") : null,
+        o && it.exists && o.kind === "image" ? h("button", { class: "btn small", title: "Промпт с референса (JSON): описать эту картинку", onclick: () => openDescribe({ path: o.path, name: o.name }) }, "Описать") : null,
         h("button", { class: "btn small", onclick: () => delHistory(it) }, "Удалить"))));
   }
   setVisible($("#histMore"), items.length > S.histShown);
@@ -1148,7 +1156,7 @@ function renderCatalog(box, cat, opts) {
     if (!m.supported || !m.variants.length) {
       if (only) continue;
       box.append(h("div", { class: "mcard" }, h("div", {}, h("div", { class: "mhead" }, h("div", { class: "mname" }, m.name)),
-        h("div", { class: "badges" }, h("span", { class: "badge" }, m.kind === "video" ? "Видео" : "Фото"), m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null, censorBadge(m.censorship)),
+        h("div", { class: "badges" }, h("span", { class: "badge" }, m.kind === "video" ? "Видео" : m.kind === "describe" ? "Инструмент: фото → JSON-промпт" : "Фото"), m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null, censorBadge(m.censorship)),
         m.pros.length ? h("ul", { class: "pros" }, m.pros.map((p) => h("li", {}, p))) : null, m.cons.length ? h("ul", { class: "cons" }, m.cons.map((p) => h("li", {}, p))) : null),
         h("div", { class: "mside" }, h("span", { class: "verdict no" }, "Недоступна в приложении"), m.unsupported_reason ? h("div", { class: "muted small" }, m.unsupported_reason) : null,
           (m.links || [])[0] ? h("button", { class: "btn", onclick: () => api("/api/open_url", { url: m.links[0] }) }, "Открыть страницу") : null)));
@@ -1159,7 +1167,7 @@ function renderCatalog(box, cat, opts) {
     const card = h("div", { class: "mcard", dataset: { model: m.id } });
     const head = h("div", { class: "mhead" }, h("div", { class: "mname" }, m.name));
     const badges = h("div", { class: "badges" },
-      h("span", { class: "badge" }, m.kind === "video" ? "Видео" : m.kind === "image" ? "Фото" : m.kind || ""),
+      h("span", { class: "badge" }, m.kind === "video" ? "Видео" : m.kind === "image" ? "Фото" : m.kind === "describe" ? "Инструмент: фото → JSON-промпт" : m.kind || ""),
       m.params_b ? h("span", { class: "badge" }, m.params_b + "B") : null,
       m.license ? h("span", { class: "badge", title: "Лицензия" }, m.license) : null,
       censorBadge(m.censorship));
@@ -2226,9 +2234,10 @@ function renderTasks(job, q) {
   const box = taskLiveBox();
   const active = job && !["done", "error", "stopped"].includes(job.status) && job.kind !== "calibrate";
   const showErr = job && job.status === "error" && job.kind !== "calibrate" && S.hiddenErrJob !== job.id;
+  const showDesc = job && job.kind === "describe" && job.status === "done" && S.hiddenDescJob !== job.id;
   const pct = active && job.percent != null ? Math.max(0, Math.min(100, Math.round(job.percent))) : null;
   // структура не изменилась — обновляем только цифры, чтобы кнопки не пересоздавались под курсором
-  const sig = (active || showErr ? `${job.id}:${job.status}:${pct == null}` : "-") + "|" + q.map((x) => [x.id, x.prompt, x.est_seconds].join("/")).join(",");
+  const sig = (active || showErr || showDesc ? `${job.id}:${job.status}:${pct == null}` : "-") + "|" + q.map((x) => [x.id, x.prompt, x.est_seconds].join("/")).join(",");
   if (sig === S.taskSig && box.isConnected && S.taskRefs && active) {
     const r = S.taskRefs;
     r.pct.textContent = pct == null ? "…" : pct + "%";
@@ -2240,6 +2249,19 @@ function renderTasks(job, q) {
   if (sig === S.taskSig && box.isConnected) return;
   S.taskSig = sig; S.taskRefs = null;
   box.innerHTML = "";
+  if (showDesc && !active) {
+    const res = (job.extra || {}).result || {};
+    const img = (job.extra || {}).image;
+    const th = h("div", { class: "hthumb", onclick: () => openDescribe({ jobId: job.id }) },
+      img ? h("img", { src: "/api/input/" + encodeURIComponent(img), alt: "" }) : null,
+      h("span", { class: "kind" }, "описание"));
+    box.append(h("div", { class: "hcard task done-desc" }, th,
+      h("div", { class: "hmeta" }, h("div", { class: "pr" }, res.ok ? "Описание готово — открыть" : "Готово, но не в JSON — открыть"),
+        h("div", {}, ["Промпт с референса (JSON)", `${(res.sections || []).length} разделов`, res.detail === "brief" ? "кратко" : "подробно"].join(" · "))),
+      h("div", { class: "hact" },
+        h("button", { class: "btn small primary", onclick: () => openDescribe({ jobId: job.id }) }, "Открыть"),
+        h("button", { class: "btn small", onclick: () => { S.hiddenDescJob = job.id; renderTasks(S.job, S.live && S.live.queue); } }, "Скрыть"))));
+  }
   if (active || showErr) {
     const m = job.meta || {};
     const th = h("div", { class: "hthumb tthumb" + (showErr ? " err" : "") });
@@ -2249,7 +2271,7 @@ function renderTasks(job, q) {
       refs.ph = h("div", { class: "tph" }, job.phase || "Подготовка");
       refs.bar = h("div", { class: "bar", style: `width:${pct || 0}%` });
       th.append(refs.pct, refs.ph, h("div", { class: "progress" + (pct == null ? " indet" : "") }, refs.bar));
-      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : "идёт"));
+      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : job.kind === "describe" ? "описание" : "идёт"));
     } else {
       th.append(h("div", { class: "tph" }, "Ошибка"), h("span", { class: "kind errk" }, "ошибка"));
     }
@@ -2268,7 +2290,7 @@ function renderTasks(job, q) {
       h("div", { class: "hthumb tthumb" },
         h("div", { class: "twait" }, "В ожидании"),
         h("div", { class: "tph" }, `№${i + 1} в очереди` + (x.est_seconds ? ` · ${fmtDur(x.est_seconds)}` : "")),
-        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : "очередь")),
+        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : x.kind === "describe" ? "описание" : "очередь")),
       h("div", { class: "hmeta" }, h("div", { class: "pr", title: x.prompt || "" }, x.prompt || "(без промпта)"),
         h("div", {}, taskWhat(x))),
       h("div", { class: "hact" },
@@ -2432,3 +2454,207 @@ async function openBake(pre = {}) {
   $("#modal").classList.remove("wide");
 }
 $("#bakeOpen").onclick = () => openBake({});
+
+
+// ====================== «Промпт с референса (JSON)» ======================
+// Модель Qwen3.5 VL смотрит на фото-референс и пишет дизайн-скрипт на английском в JSON. Разделы — галочки
+// (группы с «Все»/«Ничего»), выбор запоминается. Работа идёт в общей очереди (kind "describe").
+const DS_LS = "gs_describe";
+function dsLoad() {
+  try { return JSON.parse(localStorage.getItem(DS_LS) || "null") || {}; } catch (e) { return {}; }
+}
+function dsSave() {
+  try { localStorage.setItem(DS_LS, JSON.stringify({ sel: [...DS.sel], detail: DS.detail, notes: DS.notes })); } catch (e) { /* */ }
+}
+function dsJobActive(job) { return job && job.kind === "describe" && !["done", "error", "stopped"].includes(job.status); }
+async function openDescribe(opts = {}) {
+  let info;
+  try { info = await api("/api/describe/info"); } catch (e) { return; }
+  DS.info = info;
+  const saved = dsLoad();
+  const known = new Set(info.sections.map((x) => x.key));
+  DS.sel = new Set((saved.sel || info.selected).filter((k) => known.has(k)));
+  info.sections.filter((x) => x.locked).forEach((x) => DS.sel.add(x.key));
+  DS.detail = saved.detail || info.detail || "detailed";
+  DS.notes = saved.notes !== undefined ? saved.notes : (info.notes || "");
+  DS.result = null; DS.jobId = null; DS.path = null;
+  if (opts.path) { DS.path = opts.path; DS.token = null; DS.name = opts.name || ""; }
+  if (opts.jobId) {
+    DS.jobId = opts.jobId;
+    try { DS.result = await api("/api/describe/result?id=" + encodeURIComponent(opts.jobId), undefined, { quiet: true }); } catch (e) { DS.result = null; }
+    if (DS.result) {
+      DS.token = DS.result.image; DS.path = null; DS.name = DS.result.name || "";
+      DS.sel = new Set(DS.result.sections); DS.detail = DS.result.detail; DS.notes = DS.result.notes || "";
+    }
+  } else if (dsJobActive(S.job)) DS.jobId = S.job.id;
+  const body = h("div", { class: "desc-dlg" });
+  DS.root = body;
+  dsRender();
+  DS.isOpen = true;
+  $("#modal").classList.add("wide");
+  const p = modal("Промпт с референса (JSON)", body, []);
+  describeLive(S.job);
+  await p;
+  DS.isOpen = false;
+  $("#modal").classList.remove("wide");
+}
+$("#descOpen").onclick = () => openDescribe({});
+
+function dsRefUrl() { return DS.token ? "/api/input/" + encodeURIComponent(DS.token) : DS.path ? fileUrl(DS.path) : null; }
+function dsRender() {
+  const info = DS.info, body = DS.root;
+  body.innerHTML = "";
+  // --- модель
+  const mbox = h("div", { class: "desc-model" });
+  if (!info.installed) {
+    const d = info.download || {};
+    const live = (S.live && S.live.downloads && S.live.downloads.items || []).filter((i) => (d.files || []).includes(i.file_id));
+    const going = d.downloading || live.some((i) => ["queued", "downloading", "paused"].includes(i.status));
+    mbox.append(h("div", { class: "note warn" },
+      h("div", {}, h("b", {}, "Нужна модель «" + (info.name || "Описание референса") + "»"), " — она смотрит на картинку и пишет описание. Скачивается один раз."),
+      d.variant_title ? h("div", { class: "muted small" }, "Рекомендуется для вашего компьютера: " + d.variant_title + (d.verdict && d.verdict.reason ? " — " + d.verdict.reason : "")) : null,
+      h("div", { class: "row gap wrap mt" },
+        going ? h("span", { class: "badge" }, "Скачивается… прогресс — в «Моделях»")
+          : h("button", { class: "btn primary", id: "descDownload", onclick: async () => {
+            try { await api("/api/models/download_base", { model_id: info.model_id }); toast("Модель скачивается — прогресс в «Моделях» и в полосе загрузок", "ok"); } catch (e) { return; }
+            DS.info = await api("/api/describe/info"); dsRender();
+          } }, `Скачать модель (${fmtGB(d.need_gb)})`),
+        h("button", { class: "btn", onclick: () => { closeModal(undefined); switchTab("models"); } }, "Другие варианты — во вкладке «Модели»"))));
+  } else {
+    const v = info.variants.find((x) => x.id === info.variant) || {};
+    mbox.append(h("div", { class: "muted small" }, "Модель: " + (info.variant_title || info.variant) + (v.verdict && v.verdict.level !== "ok" ? " · " + v.verdict.text : "")));
+  }
+  body.append(mbox);
+
+  // --- референс
+  const refBox = h("div", { class: "desc-ref" });
+  const url = dsRefUrl();
+  if (url) {
+    refBox.append(h("div", { class: "desc-thumb" }, h("img", { src: url, alt: "" })),
+      h("div", { class: "desc-refside" }, h("div", { class: "small" }, DS.name || "Референс"),
+        h("button", { class: "btn small", onclick: () => { DS.token = null; DS.path = null; DS.name = ""; dsRender(); } }, "Заменить картинку")));
+  } else {
+    refBox.append(dropZone({ title: "Фото-референс", hint: "PNG, JPG, WEBP", accept: "image", required: true,
+      onFiles: async (files) => { const r = await uploadFile(files[0]); DS.token = r.token; DS.path = null; DS.name = r.name; dsRender(); } }));
+  }
+  body.append(h("div", { class: "field" }, h("label", {}, "Референс"), refBox));
+
+  // --- подробность
+  const seg = h("div", { class: "seg wrap", role: "radiogroup" });
+  for (const [id, t] of Object.entries(info.details)) {
+    seg.append(h("button", { type: "button", class: DS.detail === id ? "on" : "", onclick: () => { DS.detail = id; dsSave(); dsRender(); } }, t));
+  }
+  body.append(h("div", { class: "field" }, h("label", {}, "Подробность"), seg));
+
+  // --- разделы
+  const secs = info.sections;
+  const allBtn = (keys, on) => () => { keys.forEach((k) => { const s = secs.find((x) => x.key === k); if (s.locked) return; on ? DS.sel.add(k) : DS.sel.delete(k); }); dsSave(); dsRender(); };
+  const narrow = window.innerWidth <= 720;
+  const groups = h("div", { class: "desc-groups" });
+  info.groups.forEach((g, gi) => {
+    const gs = secs.filter((x) => x.group === g.id);
+    const n = gs.filter((x) => DS.sel.has(x.key)).length;
+    DS.openGroups = DS.openGroups || {};
+    const open = DS.openGroups[g.id] !== undefined ? DS.openGroups[g.id] : (!narrow || gi < 2);
+    const det = h("details", { class: "desc-group", open: open || undefined });
+    det.addEventListener("toggle", () => { DS.openGroups[g.id] = det.open; });
+    det.append(h("summary", {}, h("span", { class: "gt" }, g.title), h("span", { class: "muted small" }, ` ${n} из ${gs.length}`)));
+    const chips = h("div", { class: "chips" });
+    for (const x of gs) {
+      const cb = h("input", { type: "checkbox", checked: DS.sel.has(x.key) || undefined, disabled: x.locked || undefined,
+        onchange: (e) => { e.target.checked ? DS.sel.add(x.key) : DS.sel.delete(x.key); dsSave(); dsRender(); } });
+      chips.append(h("label", { class: "chip" + (DS.sel.has(x.key) ? " on" : "") + (x.locked ? " locked" : ""), title: x.locked ? "Всегда входит в описание" : "" }, cb, h("span", {}, x.title)));
+    }
+    det.append(h("div", { class: "row gap wrap gbtns" },
+      h("button", { type: "button", class: "btn small", onclick: allBtn(gs.map((x) => x.key), true) }, "Все"),
+      h("button", { type: "button", class: "btn small", onclick: allBtn(gs.map((x) => x.key), false) }, "Ничего")), chips);
+    groups.append(det);
+  });
+  const total = DS.sel.size;
+  body.append(h("div", { class: "field" },
+    h("div", { class: "lblrow" }, h("label", {}, `Что описать · выбрано ${total} из ${secs.length}`),
+      h("div", { class: "trbtns" },
+        h("button", { type: "button", class: "btn small", onclick: allBtn(secs.map((x) => x.key), true) }, "Все"),
+        h("button", { type: "button", class: "btn small", onclick: allBtn(secs.map((x) => x.key), false) }, "Ничего"),
+        h("button", { type: "button", class: "btn small", onclick: () => { DS.sel = new Set(secs.filter((x) => x.on || x.locked).map((x) => x.key)); dsSave(); dsRender(); } }, "По умолчанию"))),
+    groups));
+
+  // --- что учесть
+  const ta = h("textarea", { rows: 2, placeholder: "Необязательно: на что обратить внимание (можно по-русски), например «подробно про свет и плёночный грейдинг»" });
+  ta.value = DS.notes || "";
+  ta.addEventListener("input", () => { DS.notes = ta.value; dsSave(); });
+  body.append(h("div", { class: "field" }, h("label", {}, "Что учесть"), ta));
+
+  // --- запуск
+  const est = (info.estimate || {})[DS.detail] || {};
+  const hasRef = !!(DS.token || DS.path);
+  const busyOther = S.job && !["done", "error", "stopped"].includes(S.job.status) && S.job.kind !== "describe";
+  const run = h("div", { class: "row gap wrap desc-run" },
+    h("button", { class: "btn primary", id: "descStart", disabled: (!info.installed || !hasRef || dsJobActive(S.job)) || undefined,
+      onclick: dsStart }, "Создать описание"),
+    h("span", { class: "muted small" }, !info.installed ? "Сначала скачайте модель" : !hasRef ? "Загрузите фото-референс"
+      : (est.seconds ? `Прогноз ${fmtDur(est.seconds)}` : "") + (busyOther ? " · начнётся после текущей работы" : "")));
+  body.append(run);
+  DS.refs = { live: h("div", { class: "desc-live hidden" }), out: h("div", { class: "desc-out" }) };
+  body.append(DS.refs.live, DS.refs.out);
+  dsRenderResult();
+}
+async function dsStart() {
+  const b = { detail: DS.detail, notes: DS.notes, sections: [...DS.sel], name: DS.name };
+  if (DS.token) b.image = DS.token; else if (DS.path) b.path = DS.path;
+  let r;
+  try { r = await api("/api/describe/start", b); } catch (e) { return; }
+  DS.result = null;
+  if (r && r.queued) { toast(`Описание в очереди: №${r.position}. Начнётся само после текущей работы.`, "ok"); DS.jobId = "queued"; }
+  else if (r) { DS.jobId = r.id; if (r.extra && r.extra.image) { DS.token = r.extra.image; DS.path = null; } }
+  dsRender();
+  describeLive(S.job);
+}
+function describeLive(job) {
+  if (!DS.isOpen || !DS.refs) return;
+  const live = DS.refs.live;
+  if (job && job.kind === "describe" && DS.jobId === "queued" && job.status !== "done") DS.jobId = job.id;
+  const mine = job && job.kind === "describe" && job.id === DS.jobId;
+  if (!mine) { setVisible(live, false); return; }
+  if (dsJobActive(job)) {
+    setVisible(live, true);
+    const pct = job.percent != null ? Math.round(job.percent) : null;
+    if (!live.firstChild) {
+      live.append(h("div", { class: "row between wrap gap" }, h("span", { class: "dph" }), h("button", { class: "btn small", onclick: () => api("/api/stop", {}) }, "Остановить")),
+        h("div", { class: "progress" }, h("div", { class: "bar" })), h("pre", { class: "json-out stream" }));
+    }
+    live.querySelector(".dph").textContent = (job.phase || "Подготовка…") + ` · прошло ${fmtClock(job.elapsed)}` + (job.eta != null ? ` · осталось ${fmtDur(job.eta)}` : "");
+    live.querySelector(".progress").classList.toggle("indet", pct == null);
+    live.querySelector(".bar").style.width = (pct || 0) + "%";
+    const pre = live.querySelector("pre");
+    const part = (job.extra || {}).partial || "";
+    pre.textContent = part; setVisible(pre, !!part);
+    pre.scrollTop = pre.scrollHeight;
+    const sb = $("#descStart"); if (sb) sb.disabled = true;
+    return;
+  }
+  setVisible(live, false); live.innerHTML = "";
+  if (job.status === "done" && (job.extra || {}).result && (!DS.result || DS.result.ts !== job.extra.result.ts)) {
+    DS.result = job.extra.result; dsRender();
+  } else if (job.status === "error" && !DS.errShown) {
+    DS.errShown = job.id;
+    DS.refs.out.innerHTML = ""; DS.refs.out.append(h("div", { class: "note err" }, job.error || "Не удалось создать описание"));
+    const sb = $("#descStart"); if (sb) sb.disabled = false;
+  } else if (job.status === "stopped") { const sb = $("#descStart"); if (sb) sb.disabled = false; }
+}
+function dsText() { const r = DS.result; return r ? (r.json || r.raw || "") : ""; }
+function dsRenderResult() {
+  const out = DS.refs.out; out.innerHTML = "";
+  const r = DS.result; if (!r) return;
+  if (!r.ok) out.append(h("div", { class: "note warn" }, r.note || "Ответ модели не в формате JSON — показан как есть."));
+  const pre = h("pre", { class: "json-out", tabindex: "0" }, dsText());
+  out.append(h("div", { class: "lblrow" }, h("label", {}, r.ok ? "Дизайн-скрипт (JSON, английский)" : "Ответ модели"),
+    h("span", { class: "muted small" }, `${(r.sections || []).length} разделов · ${r.detail === "brief" ? "кратко" : "подробно"}` + (r.attempts > 1 ? " · со второй попытки" : ""))), pre);
+  const setPrompt = (v) => { const el = $("#prompt"); el.value = v; F.prompt = v; el.dispatchEvent(new Event("input")); saveUi(); };
+  out.append(h("div", { class: "row gap wrap desc-acts" },
+    h("button", { class: "btn primary", onclick: () => { setPrompt(dsText()); closeModal(true); switchTab("create"); toast("Описание вставлено в промпт", "ok"); } }, "Вставить в промпт"),
+    h("button", { class: "btn", onclick: () => { const cur = $("#prompt").value.trim(); setPrompt(cur ? cur + "\n\n" + dsText() : dsText()); closeModal(true); switchTab("create"); toast("Описание добавлено к промпту", "ok"); } }, "Добавить к промпту"),
+    h("button", { class: "btn", onclick: () => copyText(dsText(), "описание (JSON)") }, "Копировать"),
+    h("button", { class: "btn", onclick: async () => { try { const s = await api("/api/describe/save", { text: dsText(), name: DS.name || "reference", open: true }); toast("Сохранено: " + s.path, "ok"); } catch (e) { /* */ } } }, "Сохранить .json"),
+    h("button", { class: "btn", disabled: dsJobActive(S.job) || undefined, onclick: dsStart }, "Ещё раз")));
+}

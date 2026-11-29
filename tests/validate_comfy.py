@@ -205,7 +205,8 @@ for m in cat["models"]:
         info = wf.bake_info(mid, v["id"])
         if not info["supported"]:
             results.append((f"bake {mid}/{v['id']}: недоступно (ожидаемо) — {info['reason'][:50]}",
-                            mid in wf.BAKE_BLOCKED or not m.get("supported", True) or not m.get("variants"), ""))
+                            mid in wf.BAKE_BLOCKED or not m.get("supported", True) or not m.get("variants")
+                            or m.get("kind") == "describe", ""))
             continue
         for part in info["parts"]:
             try:
@@ -299,6 +300,33 @@ rf = wf.required_files("ltx23", "control", {"control_preprocess": "canny"})
 results.append(("required_files ltx23/control/canny = " + ",".join(rf),
                 "ltx23_ic_union_lora" in rf and not set(rf) & {"da3_mono_large", "sdpose_wholebody_fp16"}, ""))
 
+# «Промпт с референса (JSON)»: Qwen3.5 VL — LoadImage → ImageScaleToTotalPixels → CLIPLoader → TextGenerateV2 → PreviewAny
+from genstudio import describe as D  # noqa: E402
+_dm = next(m for m in cat["models"] if m["id"] == wf.DESCRIBE_MODEL)
+for v in _dm["variants"]:
+    for detail, keys in (("detailed", D.default_sections()), ("brief", ["lighting", "color_grading"])):
+        label = f"describe/{v['id']}/{detail}/{len(D.normalize_sections(keys))} разделов"
+        try:
+            p, out_node = wf.build_describe({"variant": v["id"], "system_prompt": D.system_prompt(keys, detail),
+                                             "prompt": D.user_prompt("тёплый свет", detail),
+                                             "max_length": D.max_tokens(keys, detail), "seed": 5, "temperature": 0.6},
+                                            {"image": "start.png"}, installed)
+            ok, err = validate(p)
+            kinds = [n["class_type"] for n in p.values()]
+            good = ok and p[out_node]["class_type"] == "PreviewAny" and "TextGenerateV2" in kinds
+            results.append((label + " -> " + ",".join(kinds), good,
+                            "" if ok else json.dumps(err, ensure_ascii=False, default=str)[:1500]))
+        except Exception as e:  # noqa: BLE001
+            results.append((label, False, repr(e)))
+p, _o = wf.build_describe({"variant": "2b", "temperature": 0, "te_device": "cpu"}, {"image": "start.png"}, installed)
+ok, err = validate(p)
+results.append(("describe greedy (sampling off) + te cpu", ok, str(err)[:800]))
+try:
+    wf.build_describe({"variant": "4b_free"}, {"image": "start.png"}, {})
+    results.append(("expect-error: describe без файла модели", False, "ошибки не было"))
+except wf.MissingFilesError as e:
+    results.append(("expect-error: describe без файла модели -> " + ",".join(e.file_ids), True, ""))
+
 if args.execute_video:
     # реальное выполнение CreateVideo + SaveVideo (как в наших графах) на CPU
     g = {"1": {"class_type": "LoadVideo", "inputs": {"file": "depth.mp4"}},
@@ -334,15 +362,16 @@ if args.execute_video:
         results.append((f"execute preview canny {src} -> " + ",".join(os.path.relpath(o, OUTPUT) for o in new),
                         ex.success and any(o.endswith(want) for o in new), "" if ex.success else str(ex.status_messages)[-800:]))
 
-nok = 0
-for label, ok, msg in results:
-    print(("OK   " if ok else "FAIL ") + label + ("" if ok or not msg else "\n     " + msg))
-    nok += (not ok)
 # текстовый энкодер на процессоре — для каждой модели в режиме по умолчанию
 for _m in cat["models"]:
     _modes = wf.list_modes(_m["id"])
     if _modes:
         run(f"{_m['id']}:{_modes[0]['id']}:te_cpu", _m["id"], _modes[0]["id"], {"prompt": "a cat", "te_device": "cpu", "seconds": 1})
+
+nok = 0
+for label, ok, msg in results:
+    print(("OK   " if ok else "FAIL ") + label + ("" if ok or not msg else "\n     " + msg))
+    nok += (not ok)
 
 print(f"\n{len(results) - nok}/{len(results)} OK")
 sys.exit(1 if nok else 0)

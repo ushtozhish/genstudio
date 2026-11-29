@@ -233,6 +233,17 @@ ANCHORS: dict[str, dict[str, Any]] = {
                        f_attn=0.3, act_kb=60, text_s=2, prec="fp8", cdt=("bf16",)),
     "ideogram4": dict(ds=8, patch=2, tc=1, w=1024, h=1024, frames=1, steps=20, passes=2, total_s=30, decode_s=0.8,
                       f_attn=0.3, act_kb=40, text_s=2, prec="fp8", cdt=("bf16",)),
+    # Z-Image 6B (S3-DiT, VAE FLUX.1 ds=8, patch 2): Turbo 8 шагов CFG 1; базовая 25 шагов CFG 4 (оценка по
+    # соотношению параметров с FLUX.2 klein 4B/9B; уточняется калибровкой)
+    "z_image_turbo": dict(ds=8, patch=2, tc=1, w=1024, h=1024, frames=1, steps=8, passes=1, total_s=8.0, decode_s=0.5,
+                          f_attn=0.3, act_kb=40, text_s=0.7, prec="bf16", cdt=("bf16", "fp16")),
+    "z_image": dict(ds=8, patch=2, tc=1, w=1024, h=1024, frames=1, steps=25, passes=2, total_s=47.0, decode_s=0.5,
+                    f_attn=0.3, act_kb=40, text_s=0.7, prec="bf16", cdt=("bf16", "fp16")),
+    # Anima 2B (Cosmos-Predict2-2B, Qwen-Image VAE ds=8, patch 2): 30 шагов CFG 4; Turbo 8 шагов CFG 1
+    "anima": dict(ds=8, patch=2, tc=1, w=1024, h=1024, frames=1, steps=30, passes=2, total_s=18.0, decode_s=0.6,
+                  f_attn=0.35, act_kb=30, text_s=0.3, prec="bf16", cdt=("bf16", "fp16")),
+    "anima_turbo": dict(ds=8, patch=2, tc=1, w=1024, h=1024, frames=1, steps=8, passes=1, total_s=3.3, decode_s=0.6,
+                        f_attn=0.35, act_kb=30, text_s=0.3, prec="bf16", cdt=("bf16", "fp16")),
     "sdxl": dict(ds=8, patch=2, tc=1, w=1024, h=1024, frames=1, steps=30, passes=2, total_s=11.3, decode_s=0.8,
                  f_attn=0.2, act_kb=30, text_s=0.2, prec="fp16", cdt=("fp16", "bf16")),
 }
@@ -441,6 +452,8 @@ def ref_tokens(model_id: str, mode_id: str, width: int, height: int, frames: int
         return tokens(model_id, width, height, 1)
     if mode_id == "control" and model_id.startswith("ltx"):
         return 0.25 * tokens(model_id, width, height, frames)
+    if mode_id == "control" and model_id == "z_image_turbo":   # Fun ControlNet Union (~1/4 трансформера) на каждом шаге
+        return 0.25 * tokens(model_id, width, height, 1)
     return 0.0
 
 
@@ -710,3 +723,84 @@ def pick_variant(model: dict, hw: dict | None, _g: dict | None = None):
     if manual:
         parts.append("файл нужно скачать со страницы и импортировать вручную")
     return v["id"], "; ".join(parts)
+
+
+# ------------------------------------------------------------------ «Промпт с референса» (Qwen3.5 VL)
+# Генерация текста упирается в пропускную способность памяти: на каждый токен читаются все веса.
+# t ≈ загрузка + (энкодер картинки + чтение промпта) + токены × (веса / пропускная способность [+ подкачка по PCIe]).
+DESCRIBE_PROMPT_TOKENS = 1800     # системный промпт со схемой + запрос
+DESCRIBE_OUT_FRACTION = 0.7       # обычно модель заканчивает раньше max_length
+
+
+def describe_estimate(variant: dict, hw: dict, max_tokens: int = 1500) -> dict:
+    """{seconds, fits: ok|offload|no, reason, megapixels, source: "estimate"} для варианта Qwen3.5 VL."""
+    g = gpu_info(hw or {})
+    if not g.get("supported", True):
+        g = gpu_info({"cpu_only": True, "ram_gb": g.get("ram_gb"), "cpu_cores": (hw or {}).get("cpu_cores")})
+    files = _files()
+    size = sum(float((files.get(f) or {}).get("size_gb") or 4.0) for f in variant.get("files") or [])
+    params_b = size / 2.0                                          # BF16: 2 байта на параметр
+    out_tok = max(64, int(max_tokens * DESCRIBE_OUT_FRACTION))
+    disk = float((hw or {}).get("disk_gbps") or 1.2)
+    load = 0.0 if (hw or {}).get("warm") else size / disk + 3
+    ram = g["ram_gb"]
+    if g["vendor"] == "cpu":
+        need = size + 3.5
+        mp = 0.5
+        if need > ram * 0.85:
+            return {"seconds": None, "fits": "no", "megapixels": mp, "source": "estimate",
+                    "reason": f"не хватает ОЗУ: нужно ≈{need:.0f} ГБ, есть {ram:g} ГБ"}
+        cores = int((hw or {}).get("cpu_cores") or 8)
+        gflops = 12.0 * cores                                       # практическая скорость BF16→FP32 на ядро
+        prefill_tok = DESCRIBE_PROMPT_TOKENS + 500 * mp / 0.5
+        prefill = 2 * params_b * 1e9 * prefill_tok / (gflops * 1e9)
+        per_tok = size / 25.0                                       # ≈25 ГБ/с двухканальной DDR4/DDR5 на практике
+        sec = load + prefill + out_tok * per_tok
+        return {"seconds": round(sec, 1), "fits": "offload", "megapixels": mp, "source": "estimate",
+                "reason": "нет подходящей видеокарты — модель работает на процессоре, это несколько минут"}
+    mp = 1.0
+    bw = 273.0 if g["unified"] else max(120.0, 420.0 * g["rel"])  # ГБ/с (2080 Super ≈ 210, 4090 ≈ 1000)
+    eff = 0.55
+    act = 0.8 + 0.4 * params_b / 4                                  # кеш внимания + активации, ГБ
+    usable = (g["vram_gb"] - 0.8 - act) if not g["unified"] else max(g["vram_gb"], ram) * 0.85 - 6
+    rel = max(0.05, g["rel"])
+    prefill = (2 * params_b * 1e9 * (DESCRIBE_PROMPT_TOKENS + 1100 * mp)) / (rel * 60e12) + 0.5
+    if size <= usable:
+        per_tok = size / (bw * eff)
+        fits, reason = "ok", ""
+    else:
+        off = size - max(0.0, usable)
+        if usable < 0.5 or off > ram - 5:
+            return {"seconds": None, "fits": "no", "megapixels": mp, "source": "estimate",
+                    "reason": f"модель ≈{size:.0f} ГБ не помещается в видеопамять ({g['vram_gb']:g} ГБ) и свободную ОЗУ"}
+        pcie = float((hw or {}).get("pcie_gbps") or 11.0)
+        per_tok = max(0.0, usable) / (bw * eff) + off / pcie
+        fits = "offload"
+        reason = (f"модель ≈{size:.1f} ГБ больше видеопамяти ({g['vram_gb']:g} ГБ): ≈{off:.1f} ГБ подкачиваются из ОЗУ "
+                  f"на каждом слове — медленно; вариант поменьше будет в разы быстрее")
+    sec = load + prefill + out_tok * per_tok
+    return {"seconds": round(sec, 1), "fits": fits, "reason": reason, "megapixels": mp, "source": "estimate"}
+
+
+def pick_describe_variant(model: dict, hw: dict | None) -> tuple[str | None, str]:
+    """Самый крупный вариант, который целиком помещается в видеопамять (без видеокарты — самый лёгкий, если влезает
+    в ОЗУ). При равном размере — вариант «без цензуры» (uncensored: true)."""
+    vs = model.get("variants") or []
+    files = _files()
+    if not vs:
+        return None, "нет вариантов"
+
+    def size(v):
+        return round(sum(float((files.get(f) or {}).get("size_gb") or 4.0) for f in v.get("files") or []), 0)
+    pref = lambda v: 0 if v.get("uncensored") else 1  # noqa: E731
+    res = [(v, describe_estimate(v, hw or {})) for v in vs]
+    g = gpu_info(hw or {})
+    cpu = g["vendor"] == "cpu" or not g.get("supported", True)
+    fit = [v for v, r in res if r["fits"] == "ok"] if not cpu else []
+    if fit:
+        return min(fit, key=lambda v: (-size(v), pref(v)))["id"], "целиком помещается в видеопамять"
+    ok = [v for v, r in res if r["fits"] != "no"]
+    if ok:
+        why = "на процессоре — самый лёгкий вариант" if cpu else "часть весов будет в ОЗУ (медленнее)"
+        return min(ok, key=lambda v: (size(v), pref(v)))["id"], why
+    return min(vs, key=lambda v: (size(v), pref(v)))["id"], "не хватает памяти даже для самого лёгкого варианта"

@@ -39,9 +39,13 @@ class Item:
         self.info: dict[str, Any] = {}
         self.task: asyncio.Task | None = None
         self.retries = 0
+        self.parts: list[str] = []          # файл из нескольких частей (safetensors-шарды) → склеиваются в один
+        self.part_sizes: list[int | None] = []
+        self.merging = False
 
     def as_dict(self) -> dict:
         return {"file_id": self.file_id, "title": self.title, "status": self.status, "done": self.done,
+                "merging": self.merging,
                 "total": self.total, "speed": round(self.speed), "eta": self.eta, "error": self.error,
                 "dest": str(self.dest),
                 "percent": round(100 * self.done / self.total, 1) if self.total else None}
@@ -169,6 +173,10 @@ class Downloader:
                       f.get("title") or Path(f["filename"]).name)
             if it.total is None:
                 it.total = file_size_bytes(f)
+            if f.get("parts"):
+                it.parts = list(f["parts"])
+                it.expected = None
+                it.done = sum(p.stat().st_size for p in _shard_paths(it) if p.exists())
             it.status = "paused" if paused and fid in paused else "queued"
             self.items[fid] = it
             if fid not in self.order:
@@ -207,7 +215,12 @@ class Downloader:
             if it.task and not it.task.done():
                 it.task.cancel()
             if delete_part:
-                asyncio.get_running_loop().call_later(0.5, lambda: it.part.unlink(missing_ok=True))
+                def _rm(it=it):
+                    it.part.unlink(missing_ok=True)
+                    for sp in _shard_paths(it):
+                        sp.unlink(missing_ok=True)
+                        sp.with_name(sp.name + ".part").unlink(missing_ok=True)
+                asyncio.get_running_loop().call_later(0.5, _rm)
         self._persist()
         self._changed()
 
@@ -306,7 +319,90 @@ class Downloader:
         finally:
             self._wake.set()
 
+    async def _attempt_parts(self, it: Item) -> None:
+        """Модель выложена шардами (model-0000N-of-0000M.safetensors): качаем каждую часть с докачкой, затем
+        склеиваем в один .safetensors — ComfyUI (CLIPLoader) читает только один файл."""
+        if not it.meta:
+            metas = [await self.head(u) for u in it.parts]
+            it.meta = dict(metas[0])
+            it.part_sizes = [m.get("size") for m in metas]
+            if all(it.part_sizes):
+                it.total = sum(it.part_sizes)
+                need = it.total * 2 - sum(p.stat().st_size for p in _shard_paths(it) if p.exists())
+                free = hardware.free_space_gb(it.dest.parent)
+                if free is not None and free * 1024**3 < need + 256 * 1024**2:
+                    raise OSError(f"Недостаточно места на диске: нужно {need / 1024**3:.1f} ГБ "
+                                  f"(части + склеенный файл), свободно {free:.1f} ГБ")
+        shards = _shard_paths(it)
+        base = 0
+        for i, (url, shard) in enumerate(zip(it.parts, shards)):
+            exp = it.part_sizes[i] if i < len(it.part_sizes) else None
+            if shard.exists() and (not exp or shard.stat().st_size == exp):
+                base += shard.stat().st_size
+                continue
+            tmp = shard.with_name(shard.name + ".part")
+            await self._fetch(it, url, tmp, exp, base)
+            os.replace(tmp, shard)
+            base += shard.stat().st_size
+        it.merging = True
+        it.speed, it.eta = 0, None
+        self._changed()
+        try:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, merge_safetensors, shards, it.part)
+        finally:
+            it.merging = False
+        for sp in shards:
+            sp.unlink(missing_ok=True)
+        self._finalize(it)
+
+    async def _fetch(self, it: Item, url: str, part: Path, expected: int | None, base: int) -> None:
+        """Одна часть с докачкой; it.done = base + скачано в этой части."""
+        start = part.stat().st_size if part.exists() else 0
+        if expected and start > expected:
+            part.unlink()
+            start = 0
+        if expected and start == expected:
+            return
+        headers = self._headers_for(url)
+        if start:
+            headers["Range"] = f"bytes={start}-"
+        async with self.session.get(url, headers=headers, allow_redirects=True) as r:
+            if r.status == 416:
+                part.unlink(missing_ok=True)
+                raise IncompleteError("сервер отклонил докачку, начинаем заново")
+            if r.status in (401, 403):
+                raise PermissionError("Доступ к файлу закрыт: примите лицензию на странице модели и укажите токен Hugging Face")
+            if r.status >= 400:
+                raise RuntimeError(f"Сервер ответил {r.status}")
+            mode = "ab"
+            if r.status == 200:
+                start, mode = 0, "wb"
+            it.done = base + start
+            last_t, last_b = time.monotonic(), it.done
+            with open(part, mode) as fh:
+                async for chunk in r.content.iter_chunked(CHUNK):
+                    fh.write(chunk)
+                    it.done += len(chunk)
+                    now = time.monotonic()
+                    if now - last_t >= 0.5:
+                        inst = (it.done - last_b) / (now - last_t)
+                        it.speed = inst if not it.speed else it.speed * 0.7 + inst * 0.3
+                        last_t, last_b = now, it.done
+                        if it.total and it.speed > 0:
+                            it.eta = (it.total - it.done) / it.speed
+                        it.retries = 0
+                        self._changed()
+        size = part.stat().st_size
+        if expected and size != expected:
+            if size > expected:
+                part.unlink()
+            raise IncompleteError(f"получено {size} из {expected} байт")
+
     async def _attempt(self, it: Item, token: str) -> None:
+        if it.parts:
+            await self._attempt_parts(it)
+            return
         if not it.meta and it.custom:
             it.meta = {"custom": True}  # Civitai не отвечает на HEAD — размер узнаём из ответа на GET
         if not it.meta:
@@ -417,3 +513,55 @@ class Downloader:
 
 class IncompleteError(Exception):
     pass
+
+
+def _shard_paths(it: Item) -> list[Path]:
+    return [it.dest.with_name(f"{it.dest.name}.shard{i + 1}") for i in range(len(it.parts))]
+
+
+def merge_safetensors(shards: list[Path], out: Path, chunk: int = 64 * CHUNK) -> None:
+    """Склеить safetensors-шарды в один файл без загрузки тензоров в память: общий заголовок со сдвинутыми
+    смещениями + данные частей подряд. Ключи, типы и байты тензоров не меняются."""
+    import json as _json
+    heads, sizes = [], []
+    for sp in shards:
+        with open(sp, "rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            if n <= 0 or n > 512 * 1024 * 1024:
+                raise ValueError(f"{sp.name}: не safetensors")
+            h = _json.loads(f.read(n))
+        data_len = sp.stat().st_size - 8 - n
+        heads.append((n, h))
+        sizes.append(data_len)
+    merged: dict = {}
+    meta: dict = {}
+    shift = 0
+    for (n, h), data_len in zip(heads, sizes):
+        for k, v in h.items():
+            if k == "__metadata__":
+                meta.update({str(a): str(b) for a, b in (v or {}).items()})
+                continue
+            if k in merged:
+                raise ValueError(f"тензор {k} встречается в нескольких частях")
+            a, b = v["data_offsets"]
+            if b > data_len:
+                raise ValueError(f"тензор {k} выходит за пределы части")
+            merged[k] = {"dtype": v["dtype"], "shape": v["shape"], "data_offsets": [a + shift, b + shift]}
+        shift += data_len
+    if meta:
+        merged = {"__metadata__": meta, **merged}
+    hb = _json.dumps(merged, separators=(",", ":")).encode("utf-8")
+    hb += b" " * ((8 - len(hb) % 8) % 8)
+    tmp = out.with_name(out.name + ".merge")
+    with open(tmp, "wb") as fo:
+        fo.write(len(hb).to_bytes(8, "little"))
+        fo.write(hb)
+        for (n, _h), sp in zip(heads, shards):
+            with open(sp, "rb") as fi:
+                fi.seek(8 + n)
+                while True:
+                    buf = fi.read(chunk)
+                    if not buf:
+                        break
+                    fo.write(buf)
+    os.replace(tmp, out)

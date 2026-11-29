@@ -108,6 +108,10 @@ SPECS: dict[str, dict[str, Any]] = {
                                                "720p": (1280, 720)}},
     "ideogram4": {"res_mult": 16, "min_res": 256, "presets": {"1024": (1024, 1024), "480p": (848, 480),
                                                               "720p": (1280, 720)}},
+    "anima": {"res_mult": 16, "presets": {"1024": (1024, 1024), "480p": (832, 480), "720p": (1280, 720)}},
+    "anima_turbo": {"res_mult": 16, "presets": {"1024": (1024, 1024), "480p": (832, 480), "720p": (1280, 720)}},
+    "z_image_turbo": {"res_mult": 16, "presets": {"1024": (1024, 1024), "480p": (832, 480), "720p": (1280, 720)}},
+    "z_image": {"res_mult": 16, "presets": {"1024": (1024, 1024), "480p": (832, 480), "720p": (1280, 720)}},
     "sdxl": {"res_mult": 8, "presets": {"1024": (1024, 1024), "480p": (832, 480), "720p": (1280, 720)}},
 }
 
@@ -201,6 +205,9 @@ _OPT_TURBO_MM = {"id": "turbo", "title": "Turbo LoRA (8 шагов)", "type": "b
 _OPT_TURBO_F2 = {"id": "turbo", "title": "Turbo LoRA (8 шагов)", "type": "bool", "default": False, "needs_extra": "turbo"}
 _OPT_LIGHTNING = {"id": "lightning", "title": "Lightning LoRA (8 шагов)", "type": "bool", "default": False,
                   "needs_extra": "lightning"}
+# негатив из карточки Anima + теги против мозаики/полос (их много в данных Danbooru)
+ANIMA_NEG = ("worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, "
+             "chromatic aberration, censored, mosaic censoring, bar censor")
 _PREPROC_CHOICES = [["pose", "Поза"], ["depth", "Глубина"], ["canny", "Контуры"], ["none", "Как есть — уже готовая карта"]]
 _PREPROC_HINTS = {"pose": "Скелет людей из обычного фото или видео (SDPose) — повторит позы и движения.",
                   "depth": "Карта глубины из обычного фото или видео (Depth Anything 3) — повторит объёмы и планы, "
@@ -343,6 +350,31 @@ def list_modes(model_id: str) -> list[dict]:
         return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 20, "cfg": 7.0},
                       options=[_OPT_IDEO_Q],
                       notes="Понимает обычный текст и структурированные JSON-промпты Ideogram.")]
+    if m in ("anima", "anima_turbo"):
+        hint = ("Промпт: теги Danbooru через запятую (строчными, без подчёркиваний) и/или обычный английский текст "
+                "(2+ предложения). В начало можно «masterpiece, best quality, score_7,»; художник — «@имя». "
+                "Если появляются мозаика или полосы цензуры — добавьте тег «uncensored».")
+        if m == "anima_turbo":
+            return [_mode(m, "t2i", ["prompt"], False, {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0,
+                                                        "no_cfg": True},
+                          notes="Anima Turbo: 8 шагов, CFG 1. " + hint)]
+        return [_mode(m, "t2i", ["prompt", "negative"], False,
+                      {"width": 1024, "height": 1024, "steps": 30, "cfg": 4.0, "negative": ANIMA_NEG},
+                      notes="Официальный шаблон Anima Base v1: 30 шагов, CFG 4 (до 50 шагов и CFG 5 — тщательнее). " + hint)]
+    if m == "z_image_turbo":
+        D = {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0, "no_cfg": True}
+        return [_mode(m, "t2i", ["prompt"], False, dict(D),
+                      notes="Официальный шаблон Z-Image-Turbo: 8 шагов, CFG 1 (негативный промпт не используется)."),
+                _mode(m, "control", ["prompt", "control_image"], False, dict(D),
+                      options=[_opt_preproc("canny"), _opt_strength(1.0, 1.5), _OPT_REF_SIZE],
+                      needs_extra="fun_union",
+                      reference=_ref_control(False, "Обычное фото: из него возьмётся поза, глубина или контуры, "
+                                                    "а всё остальное — из промпта."),
+                      notes="Fun ControlNet Union (официальный шаблон Z-Image-Turbo): поза, глубина, контуры.")]
+    if m == "z_image":
+        return [_mode(m, "t2i", ["prompt", "negative"], False, {"width": 1024, "height": 1024, "steps": 25, "cfg": 4.0,
+                                                                "negative": ""},
+                      notes="Официальный шаблон Z-Image (базовая): 25 шагов, CFG 4, негативный промпт работает.")]
     if m == "sdxl":
         return [_mode(m, "t2i", ["prompt", "negative"], False, {"width": 1024, "height": 1024, "steps": 25,
                                                                 "cfg": 7.0, "negative": SDXL_NEG})]
@@ -604,7 +636,7 @@ def _wan5b(mode_id, params, files, ctx: _Ctx):
     return g.nodes
 
 
-CANNY = {"wan22_ti2v_5b": (0.1, 0.6), "qwen_image": (0.26, 0.35), "ltx23": (0.4, 0.8)}
+CANNY = {"wan22_ti2v_5b": (0.1, 0.6), "qwen_image": (0.26, 0.35), "ltx23": (0.4, 0.8), "z_image_turbo": (0.1, 0.32)}
 
 
 def _preproc_kind(params: dict) -> str:
@@ -1206,6 +1238,91 @@ def _ideogram4(mode_id, params, files, ctx: _Ctx):
     return g.nodes
 
 
+def _anima(model_id, mode_id, params, files, ctx: _Ctx):
+    """Шаблон image_anima_base_v1: UNETLoader → [LoRA] → KSampler(euler/simple); CLIPLoader qwen_3_06b_base
+    (type stable_diffusion — sd.py узнаёт Qwen3-0.6B и берёт энкодер Anima), VAELoader qwen_image_vae,
+    EmptyLatentImage. Anima Turbo (отдельный дистиллированный чекпойнт): 8 шагов, CFG 1; Base/Aesthetic: 30 шагов,
+    CFG 4, негатив из карточки модели (+ теги против мозаики)."""
+    md, w, h, _f, prompt, neg, seed = _common(model_id, mode_id, params)
+    d = md["defaults"]
+    g = _G()
+    if model_id == "anima_turbo":
+        unet_name = params.get("model_file") or ctx.name("anima_turbo")
+    else:
+        unet_name = params.get("model_file") or ctx.name(ctx.vfile("anima_aesthetic", "anima_base"))
+    te, vae_n = ctx.need("qwen3_06b_base", "qwen_image_vae")
+    model = _o(g.add("UNETLoader", unet_name=unet_name, weight_dtype=ctx.weight_dtype()))
+    model = _apply_loras(g, model, params.get("loras"))
+    clip = g.add("CLIPLoader", clip_name=te, type="stable_diffusion", device="default")
+    vae = g.add("VAELoader", vae_name=vae_n)
+    pos = g.add("CLIPTextEncode", clip=_o(clip), text=prompt)
+    steps = _num(params, "steps", d["steps"], int)
+    cfg = _num(params, "cfg", d["cfg"])
+    negn = g.add("CLIPTextEncode", clip=_o(clip), text=(neg if model_id == "anima" else "") or "")
+    lat = g.add("EmptyLatentImage", width=w, height=h, batch_size=1)
+    ks = g.add("KSampler", model=model, positive=_o(pos), negative=_o(negn), latent_image=_o(lat), seed=seed,
+               steps=steps, cfg=cfg, sampler_name="euler", scheduler="simple", denoise=1.0)
+    _save_image(g, _o(g.add("VAEDecode", samples=_o(ks), vae=_o(vae))), _prefix(model_id, mode_id))
+    return g.nodes
+
+
+def _z_image(model_id, mode_id, params, files, ctx: _Ctx):
+    """Шаблоны image_z_image_turbo / image_z_image / image_z_image_turbo_fun_union_controlnet:
+    UNETLoader → [LoRA] → [QwenImageDiffsynthControlnet] → ModelSamplingAuraFlow(3) → KSampler(res_multistep/simple);
+    CLIPLoader qwen_3_4b (type lumina2), VAELoader ae, EmptySD3LatentImage. Turbo: 8 шагов, CFG 1, негатив —
+    ConditioningZeroOut; базовая: 25 шагов, CFG 4, негативный CLIPTextEncode."""
+    turbo = model_id == "z_image_turbo"
+    md, w, h, _f, prompt, neg, seed = _common(model_id, mode_id, params)
+    d = md["defaults"]
+    g = _G()
+    if turbo:
+        cands = ("zit_bf16", "zit_int8", "zit_nvfp4")
+    else:
+        cands = ("zi_bf16", "zi_int8")
+    unet_name = params.get("model_file") or ctx.name(ctx.vfile(*cands))
+    te = ctx.name(ctx.vfile("qwen3_4b", "qwen3_4b_fp8") if (ctx.variant or {}).get("files") else
+                  ctx.first("qwen3_4b_fp8", "qwen3_4b"))
+    vae_n = ctx.name("flux_ae")
+    model = _o(g.add("UNETLoader", unet_name=unet_name, weight_dtype=ctx.weight_dtype()))
+    model = _apply_loras(g, model, params.get("loras"))
+    clip = g.add("CLIPLoader", clip_name=te, type="lumina2", device="default")
+    vae = g.add("VAELoader", vae_name=vae_n)
+    pos = g.add("CLIPTextEncode", clip=_o(clip), text=prompt)
+    if mode_id == "control":
+        name = (files or {}).get("control_image")
+        if not name:
+            raise WorkflowError("Загрузите фото-пример (или готовую карту позы/глубины/контуров)")
+        src = _o(g.add("LoadImage", image=name))
+        if (params.get("ref_size") or "ref") == "ref":
+            base = _o(g.add("ImageScaleToMaxDimension", image=src, upscale_method="lanczos", largest_size=1024))
+            gs = g.add("GetImageSize", image=base)
+            tw, th = _o(gs, 0), _o(gs, 1)
+        else:
+            base = _o(g.add("ImageScale", image=src, upscale_method="lanczos", width=w, height=h, crop="center"))
+            tw, th = w, h
+        kind = _preproc_kind(params)
+        cmap = _preprocess(g, base, kind, ctx, params, False, CANNY[model_id])
+        if kind in ("pose", "depth"):
+            cmap = _o(g.add("ImageScale", image=cmap, upscale_method="lanczos", width=tw, height=th, crop="disabled"))
+        patch = g.add("ModelPatchLoader", name=ctx.name("zit_fun_union"))
+        model = _o(g.add("QwenImageDiffsynthControlnet", model=model, model_patch=_o(patch), vae=_o(vae), image=cmap,
+                         strength=_strength(params, 1.0)))
+        lat = g.add("EmptySD3LatentImage", width=tw, height=th, batch_size=1)
+    else:
+        lat = g.add("EmptySD3LatentImage", width=w, height=h, batch_size=1)
+    model = _o(g.add("ModelSamplingAuraFlow", model=model, shift=3.0))
+    cfg = _num(params, "cfg", d["cfg"])
+    if turbo or cfg <= 1.0:
+        negc = _o(g.add("ConditioningZeroOut", conditioning=_o(pos)))
+    else:
+        negc = _o(g.add("CLIPTextEncode", clip=_o(clip), text=neg))
+    ks = g.add("KSampler", model=model, positive=_o(pos), negative=negc, latent_image=_o(lat), seed=seed,
+               steps=_num(params, "steps", d["steps"], int), cfg=cfg, sampler_name="res_multistep",
+               scheduler="simple", denoise=1.0)
+    _save_image(g, _o(g.add("VAEDecode", samples=_o(ks), vae=_o(vae))), _prefix(model_id, mode_id))
+    return g.nodes
+
+
 def _sdxl(mode_id, params, files, ctx: _Ctx):
     mid = "sdxl"
     md, w, h, _f, prompt, neg, seed = _common(mid, mode_id, params)
@@ -1231,6 +1348,8 @@ _BUILDERS = {
     "flux2_dev": lambda *a: _flux2("flux2_dev", *a), "flux2_klein_4b": lambda *a: _flux2("flux2_klein_4b", *a),
     "flux2_klein_9b": lambda *a: _flux2("flux2_klein_9b", *a), "flux1_dev": _flux1,
     "qwen_image": _qwen_image, "ideogram4": _ideogram4, "sdxl": _sdxl,
+    "z_image_turbo": lambda *a: _z_image("z_image_turbo", *a), "z_image": lambda *a: _z_image("z_image", *a),
+    "anima": lambda *a: _anima("anima", *a), "anima_turbo": lambda *a: _anima("anima_turbo", *a),
 }
 
 
@@ -1344,6 +1463,10 @@ def _bake_parts_raw(model_id: str, variant: dict | None) -> list[dict]:
         "flux2_klein_9b": lambda: "klein9b_fp8",
         "flux1_dev": lambda: vfile("flux1_krea_dev_fp8", "flux1_dev_fp16"),
         "qwen_image": lambda: vfile("qwen_image_fp8", "qwen_image_bf16"),
+        "z_image_turbo": lambda: vfile("zit_bf16", "zit_int8", "zit_nvfp4"),
+        "z_image": lambda: vfile("zi_bf16", "zi_int8"),
+        "anima": lambda: vfile("anima_aesthetic", "anima_base"),
+        "anima_turbo": lambda: "anima_turbo",
         "ideogram4": lambda: "ideogram4_int8" if vid == "int8" else "ideogram4_fp8",
     }
     if model_id in single:
@@ -1378,6 +1501,9 @@ def bake_info(model_id: str, variant_id: str | None = None) -> dict:
         return {"supported": False, "reason": str(e), "parts": []}
     if model_id in BAKE_BLOCKED:
         return {"supported": False, "reason": BAKE_BLOCKED[model_id], "parts": []}
+    if m.get("kind") == "describe":
+        return {"supported": False, "reason": "Это модель описания картинок, а не генерации — LoRA к ней не вшиваются",
+                "parts": []}
     if model_id not in _BUILDERS or m.get("supported") is False:
         return {"supported": False, "reason": m.get("unsupported_reason") or "Модель не поддерживается", "parts": []}
     vs = m.get("variants") or []
@@ -1455,3 +1581,40 @@ def build_bake(model_id: str, variant_id: str | None, part_id: str, loras: list,
     if not saves:
         raise WorkflowError("Ни одна LoRA не попадает в выбранную часть модели (проверьте «куда вшить»)")
     return g.nodes, saves
+
+
+# ------------------------------------------------------------------ «Промпт с референса (JSON)»
+# Только нативные узлы ComfyUI 0.46: LoadImage → ImageScaleToTotalPixels (≈1 Мп: Qwen3.5 VL берёт картинку почти в
+# исходном размере — 12 Мп дали бы ~12 тыс. токенов) → CLIPLoader (text_encoders/qwen3.5_*; type "stable_diffusion":
+# для Qwen3.5 sd.py выбирает обычный qwen35 по ширине слоя, особые типы moss_image/pan2 не нужны) →
+# TextGenerateV2 (images.image1, системный промпт, без «размышлений») → PreviewAny (текст в /history).
+DESCRIBE_MODEL = "qwen35_vl_describe"
+
+
+def build_describe(params: dict, files: dict, installed_files: dict) -> tuple[dict, str]:
+    """(API-промпт, id выходного узла PreviewAny). params: variant, prompt, system_prompt, max_length, seed,
+    temperature, megapixels. files: {"image": "<имя в ComfyUI/input>"}."""
+    params = dict(params or {})
+    if not (files or {}).get("image"):
+        raise WorkflowError("Загрузите картинку-референс")
+    ctx = _Ctx(DESCRIBE_MODEL, params, installed_files or {})
+    te = ctx.name((ctx.variant or {}).get("files", [None])[0])
+    g = _G()
+    img = _o(g.add("LoadImage", image=files["image"]))
+    mp = max(0.1, min(4.0, float(params.get("megapixels") or 1.0)))
+    img = _o(g.add("ImageScaleToTotalPixels", image=img, upscale_method="area", megapixels=mp, resolution_steps=32))
+    clip = _o(g.add("CLIPLoader", clip_name=te, type="stable_diffusion",
+                    device="cpu" if params.get("te_device") == "cpu" else "default"))
+    temp = float(params.get("temperature", 0.6))
+    sampling = ({"sampling_mode": "off"} if temp <= 0 else
+                {"sampling_mode": "on", "sampling_mode.temperature": round(temp, 3),
+                 "sampling_mode.top_k": int(params.get("top_k", 20)), "sampling_mode.top_p": float(params.get("top_p", 0.9)),
+                 "sampling_mode.min_p": 0.0, "sampling_mode.repetition_penalty": float(params.get("repetition_penalty", 1.05)),
+                 "sampling_mode.presence_penalty": 0.0,
+                 "sampling_mode.seed": int(params.get("seed", 0)) % (2 ** 63)})
+    gen = g.add("TextGenerateV2", clip=clip, prompt=str(params.get("prompt") or "Describe this image."),
+                **{"images.image1": img}, max_length=int(params.get("max_length", 1500)), **sampling,
+                thinking=False, use_default_template=True, mtp="auto",
+                system_prompt=str(params.get("system_prompt") or ""))
+    out = g.add("PreviewAny", source=_o(gen, 0))
+    return g.nodes, out

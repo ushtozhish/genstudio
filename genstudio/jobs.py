@@ -94,6 +94,7 @@ class Generator:
         # очередь следующих генераций (каждая — со своей моделью, режимом и настройками)
         self.queue: list[dict] = list(cfg.get("gen_queue") or [])
         self.baker = None   # bake.Baker — задаёт App
+        self.describer = None   # describe.Describer — задаёт App
         self._qseq = max([int(q.get("id", 0)) for q in self.queue] or [0])
 
     # ---------- калибровка по машине ----------
@@ -187,6 +188,8 @@ class Generator:
         try:
             if (item.get("req") or {}).get("kind") == "bake":
                 self.start_bake(item["req"])
+            elif (item.get("req") or {}).get("kind") == "describe":
+                self.start_describe(item["req"])
             else:
                 self.start(item["req"])
         except RuntimeError:
@@ -213,6 +216,35 @@ class Generator:
         self.task = asyncio.create_task(self._run_bake(self.job))
         self.on_change()
         return self.job
+
+    def start_describe(self, req: dict) -> JobState:
+        """«Промпт с референса (JSON)»: Qwen3.5 VL через ту же очередь (никогда не параллельно с генерацией)."""
+        if self.busy():
+            raise RuntimeError("Генерация уже идёт")
+        if self.describer is None:
+            raise RuntimeError("Описание референса недоступно")
+        self.job = JobState({**req, "params": {}}, kind="describe")
+        self.job.phase = "Подготовка…"
+        self.task = asyncio.create_task(self._run_worker(self.job, self.describer.run, "описание референса"))
+        self.on_change()
+        return self.job
+
+    async def _run_worker(self, j: JobState, fn, what: str) -> None:
+        try:
+            await fn(self, j)
+        except asyncio.CancelledError:
+            j.status, j.phase = "stopped", "Остановлено"
+            j.t_end = time.time()
+        except Exception as e:  # noqa: BLE001
+            log.exception(what)
+            j.status, j.error, j.phase = "error", humanize_error(str(e)), "Ошибка"
+            j.t_end = time.time()
+        if j.status not in ("done", "error", "stopped"):
+            j.status, j.phase = "stopped", "Остановлено"
+            j.t_end = time.time()
+        self.on_change()
+        await asyncio.sleep(0.3)
+        self.kick()
 
     async def _run_bake(self, j: JobState) -> None:
         try:
@@ -571,6 +603,31 @@ class Generator:
             if t == "execution_start":
                 j.t_exec = now
                 j.status, j.phase = "loading", "Загрузка модели и подготовка…"
+            elif t == "_text":
+                if j.kind == "describe":
+                    j.extra["partial"] = str(d.get("text") or "")[-6000:]
+                    if j.status in ("loading", "queued"):
+                        j.status, j.phase = "sampling", "Модель смотрит на картинку и пишет…"
+                    if now - (j.extra.get("_t_push") or 0) < 0.4:
+                        continue
+                    j.extra["_t_push"] = now
+            elif t == "executed" and j.kind == "describe":
+                txt = ((d.get("output") or {}).get("text") or [None])[0]
+                if isinstance(txt, str):
+                    j.extra["executed_text"] = txt
+            elif t == "progress" and j.kind == "describe":
+                val = int(d.get("value", 0))
+                if j.t_first is None:
+                    j.t_first = now
+                j.t_last = now
+                j.step = val
+                j.status = "sampling"
+                j.phase = f"Пишу описание… {val} токенов" + (f" (попытка {j.extra.get('attempt')})"
+                                                            if (j.extra.get("attempt") or 1) > 1 else "")
+                expect = max(64, int((j.steps or 1500) * 0.7))
+                if val > 4 and j.t_first and now > j.t_first:
+                    per = (now - j.t_first) / max(1, val)
+                    j.eta = max(1.0, (max(expect, val + 20) - val) * per)
             elif t == "progress":
                 node = str(d.get("node"))
                 val, mx = int(d.get("value", 0)), int(d.get("max", 0))

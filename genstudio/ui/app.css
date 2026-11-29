@@ -433,3 +433,35 @@ select option:disabled { color: #888; }
 .versions-row .stepper { display: flex; align-items: center; gap: 4px; }
 .versions-row .stepper input { width: 52px; text-align: center; }
 .versions-row .vr-hint { flex: 1 1 160px; overflow-wrap: anywhere; }
+
+/* «Промпт с референса (JSON)» */
+.desc-dlg { display: grid; gap: 4px; }
+.desc-dlg .field { margin-bottom: 10px; }
+.desc-model { margin-bottom: 8px; }
+.desc-model .note { display: grid; gap: 6px; }
+.desc-ref { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.desc-ref .drop { flex: 1 1 260px; min-height: 110px; }
+.desc-thumb { width: 180px; max-width: 100%; aspect-ratio: 4/3; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--line2); }
+.desc-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.desc-refside { display: grid; gap: 6px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+.desc-groups { display: grid; gap: 8px; }
+.desc-group { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 10px; background: var(--bg2); }
+.desc-group > summary { padding: 4px 0; color: var(--text); }
+.desc-group > summary .gt { font-weight: 600; }
+.desc-group .gbtns { margin: 4px 0 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: flex-start; gap: 6px; padding: 5px 10px; border: 1px solid var(--line2); border-radius: 16px;
+  background: var(--panel2); cursor: pointer; max-width: 100%; white-space: normal; line-height: 1.3; font-size: 13px; }
+.chip span { overflow-wrap: anywhere; min-width: 0; }
+.chip input { flex: none; margin: 1px 0 0; }
+.chip.on { border-color: var(--accent-d); background: #1f2a3a; }
+.chip.locked { opacity: .85; cursor: default; }
+.desc-run { align-items: center; margin: 4px 0 8px; }
+.desc-live { display: grid; gap: 8px; margin-bottom: 8px; }
+.desc-live .dph { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.json-out { margin: 0; padding: 10px 12px; background: #0e0e0e; border: 1px solid var(--line2); border-radius: 8px;
+  font: 12.5px/1.45 Consolas, "Cascadia Mono", "JetBrains Mono", ui-monospace, monospace; color: #d8e2ee;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 46vh; overflow: auto; }
+.json-out.stream { max-height: 22vh; color: var(--muted); }
+.desc-out { display: grid; gap: 8px; }
+.desc-acts .btn { flex: 1 1 auto; }
