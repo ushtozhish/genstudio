@@ -79,6 +79,9 @@ class App:
         self.imp = Importer(self.cfg, self.mm, self.notify, self.paths_changed)
         self.upd = Updater(self.cfg, self.mm, self.notify)
         self.gen = Generator(self.cfg, self.mm, self.engine, self.history, self.hw, self.notify)
+        from .bake import Baker
+        self.baker = Baker(self.cfg, self.mm, self.hw)
+        self.gen.baker = self.baker
         from .translator import Translator
         self.translator = Translator(lambda: self.cfg.models_dir, lambda: self.cfg.get("hf_token") or "")
         self.focus_cb: Callable[[], None] | None = None
@@ -305,6 +308,47 @@ class App:
                         "extras": extras, "supported": bool(variants) and m.get("supported", True) is not False,
                         "unsupported_reason": m.get("unsupported_reason") or "", "links": m.get("links") or []})
         return {"models": out, "updated": cat.get("updated"), "version": cat.get("version")}
+
+    def base_download_info(self, model_id: str) -> dict | None:
+        """Какой вариант модели скачать «для этой LoRA»: выбранный ранее, иначе лучший под железо (как мастер)."""
+        m = self.mm.model(model_id)
+        if not m or not m.get("variants") or m.get("supported") is False:
+            return None
+        hw = self.hw()
+        sel = (self.cfg.get("selected_variants") or {}).get(model_id)
+        vid = sel if any(v.get("id") == sel for v in m["variants"]) else None
+        if vid and self.mm.verdict(m, self.mm.variant(model_id, vid), hw)["level"] == "no":
+            vid = None
+        vid = vid or self.mm.best_variant(m, hw)
+        v = self.mm.variant(model_id, vid) or {}
+        fids = list(v.get("files") or [])
+        manual = [f for f in fids if not self.mm.is_installed(f) and not self.mm.file_url(f)]
+        need = sum(self.mm.remaining_bytes(f) for f in fids)
+        items = {i["file_id"]: i for i in self.dl.status()["items"]}
+        downloading = any(f in items and items[f]["status"] in ("queued", "downloading", "paused") for f in fids)
+        return {"model_id": model_id, "name": m.get("name", model_id), "variant_id": v.get("id"),
+                "variant_title": v.get("title", v.get("id")), "need_gb": round(need / GB, 1),
+                "files": fids, "manual": bool(manual), "downloading": downloading,
+                "verdict": self.mm.verdict(m, v, hw) if v else None}
+
+    def lora_view(self) -> list[dict]:
+        """Список LoRA + для какой модели каталога и установлена ли она (для «Докачать нужную модель»)."""
+        res = self.mm.list_loras()
+        names = {m["id"]: m.get("name", m["id"]) for m in self.mm.catalog().get("models", [])}
+        cache: dict[str, dict | None] = {}
+        for lo in res:
+            fm = lo.get("for_model") or ""
+            if not fm:
+                continue
+            lo["for_model_name"] = names.get(fm, fm)
+            lo["for_model_known"] = fm in names
+            inst = bool(self.mm.installed_variant(fm)) if fm in names else False
+            lo["for_model_installed"] = inst
+            if fm in names and not inst:
+                if fm not in cache:
+                    cache[fm] = self.base_download_info(fm)
+                lo["for_model_download"] = cache[fm]
+        return res
 
     def installed_view(self) -> list[dict]:
         hw = self.hw()
@@ -917,7 +961,65 @@ def build_app(state: App) -> web.Application:
     # ---------- LoRA и свои модели ----------
     @r.get("/api/loras")
     async def loras(request):
-        return ok(await asyncio.get_running_loop().run_in_executor(None, S.mm.list_loras))
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.lora_view))
+
+    @r.get("/api/models/base_info")
+    async def base_info(request):
+        info = await asyncio.get_running_loop().run_in_executor(None, S.base_download_info, request.query.get("model_id", ""))
+        if not info:
+            return err("Неизвестная модель")
+        info["installed"] = bool(S.mm.installed_variant(info["model_id"]))
+        return ok(info)
+
+    @r.post("/api/models/download_base")
+    async def download_base(request):
+        """«Скачать модель для этой LoRA»: рекомендуемый вариант (как в мастере) через обычный загрузчик."""
+        b = await body(request)
+        if not S.cfg.get("models_dir"):
+            return err("Сначала выберите папку моделей")
+        info = await asyncio.get_running_loop().run_in_executor(None, S.base_download_info, b.get("model_id", ""))
+        if not info or not info.get("variant_id"):
+            return err("Эту модель нельзя скачать из каталога")
+        if S.mm.installed_variant(info["model_id"]):
+            return ok({**info, "already": True})
+        if info["manual"]:
+            return err(f"Файлы модели «{info['name']}» нужно скачать вручную — откройте её на вкладке «Модели».")
+        S.cfg.mutate(lambda d: d.setdefault("selected_variants", {}).__setitem__(info["model_id"], info["variant_id"]))
+        res = S.dl.add(list(dict.fromkeys(info["files"])))
+        S.notify()
+        return ok({**info, "download": res})
+
+    # ---------- «Вшить LoRA в модель» ----------
+    @r.get("/api/bake/options")
+    async def bake_options(request):
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.baker.options))
+
+    @r.post("/api/bake/plan")
+    async def bake_plan(request):
+        b = await body(request)
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.baker.plan, b))
+
+    @r.post("/api/bake/start")
+    async def bake_start(request):
+        b = await body(request)
+        plan = await asyncio.get_running_loop().run_in_executor(None, S.baker.plan, b)
+        if plan.get("blocked"):
+            return err(plan["blocked"])
+        req = {"kind": "bake", "model_id": plan["model_id"], "variant_id": plan["variant_id"],
+               "part_id": plan["part_id"], "loras": [{k: lo.get(k) for k in ("file", "strength", "target")}
+                                                     for lo in plan["loras"]], "name": plan["name"]}
+        if S.gen.busy() or S.gen.queue:
+            meta = {"kind": "bake", "model_name": plan["model_name"], "mode_title": "Вшивание LoRA",
+                    "prompt": plan["name"], "photo": False, "est_seconds": plan.get("est_seconds")}
+            item = S.gen.enqueue(req, meta)
+            if not S.gen.busy():
+                S.gen.kick()
+            return ok({"queued": True, "queue_id": item["id"], "position": len(S.gen.queue)})
+        try:
+            job = S.gen.start_bake(req)
+        except RuntimeError as e:
+            return err(str(e), 409)
+        return ok(job.as_dict())
 
     @r.get("/api/custom_models")
     async def custom_models(request):
@@ -936,9 +1038,10 @@ def build_app(state: App) -> web.Application:
     @r.post("/api/custom_models/remove")
     async def custom_remove(request):
         b = await body(request)
-        S.mm.remove_custom_model(b["id"])
+        removed = S.mm.remove_custom_model(b["id"], bool(b.get("delete_files")))
         S.mm.write_library()
-        return ok()
+        S.notify()
+        return ok({"deleted": removed})
 
     # ---------- обновления и движок ----------
     @r.get("/api/updates")
@@ -1172,6 +1275,17 @@ def build_app(state: App) -> web.Application:
         b = await body(request)
         if not b.get("model_id") or not b.get("mode_id"):
             return err("Выберите модель и режим")
+        p0 = b.get("params") or {}
+        if p0.get("custom_id"):
+            c = S.mm.custom_model(p0["custom_id"])
+            cp = S.mm.custom_params(b["model_id"], p0["custom_id"])
+            if not c or not cp:
+                return err("Свои веса не найдены — возможно, файл удалён. Выберите модель заново.")
+            if c.get("modes") and b["mode_id"] not in c["modes"]:
+                titles = {m["id"]: m["title"] for m in _wf().list_modes(b["model_id"])}
+                return err(f"Веса «{c.get('name')}» подходят только для режимов: "
+                           + ", ".join(titles.get(x, x) for x in c["modes"]))
+            b = {**b, "params": {**p0, **cp}}
         est = S.estimate_view({**(b.get("params") or {}), "model_id": b["model_id"], "mode_id": b["mode_id"]})
         if est.get("blocked"):
             return err(est["blocked"])

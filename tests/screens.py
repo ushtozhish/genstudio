@@ -52,6 +52,10 @@ with sync_playwright() as p:
                 pg.click("#pvZoom"); pg.wait_for_timeout(600)
             if name == "modal":
                 pg.click("#customAdd"); pg.wait_for_timeout(600)
+            if name == "bake":   # «Модели» → «Вшить LoRA в модель…»
+                pg.click("#bakeOpen"); pg.wait_for_timeout(1200)
+                if pg.locator(".bake-lora input[type=checkbox]").count():
+                    pg.locator(".bake-lora input[type=checkbox]").first.check(); pg.wait_for_timeout(900)
             if name == "folder":
                 pg.click("#extraAdd"); pg.wait_for_timeout(600)
             f = OUT / f"{name}_{w}.png"

@@ -94,3 +94,15 @@ build_preprocess(kind, files, params, installed_files) -> dict   # граф «т
    "pros": ["..."], "cons": ["..."], "license": "Apache 2.0", "default_selected": true,
    "modes": ["t2v", "t2i", "i2v", "depth", "flf"], "perf": {"rtx_spark_480p_1s": ..., "...": ...}}]}
 ```
+
+## «Вшить LoRA в модель» и «Докачать нужную модель» (дополнение)
+- `workflows.bake_info(model_id, variant_id)` → `{supported, reason, parts:[{id,title,files:{main|high|low: file_id},modes,loader,precision,dir}], precision, full_variant, lora_target, lora_clip}`;
+  `workflows.build_bake(model_id, variant_id, part_id, loras, installed_files, prefix, base_override=None, only_slots=None)` → `(prompt, saves)`:
+  загрузчик как в генерации (UNETLoader, weight_dtype="default"; SDXL и FLUX.1 fp8-чекпойнт — CheckpointLoaderSimple) → LoraLoaderModelOnly
+  (SDXL — LoraLoader) → ModelSave / CheckpointSave с `filename_prefix` `GenStudio_bake/<job>_<slot>`. LTX-2.3 — недоступно (чекпойнт с аудио-VAE), GGUF — блокируется.
+- `genstudio/bake.py` (Baker): проверки места/ОЗУ/точности, прогноз, выполнение через общую очередь Generator (job.kind = "bake"),
+  приведение типов тензоров к исходному файлу (ComfyUI сохраняет в типе, в котором держал веса), перенос в
+  `<models>/diffusion_models|checkpoints/genstudio_merged/`, регистрация в `custom_models` (+ `path_low`, `variant`, `part`, `modes`, `baked`, `merged_files`), описание `<файл>.bake.json`.
+- API: `GET /api/bake/options`, `POST /api/bake/plan`, `POST /api/bake/start`, `GET /api/models/base_info?model_id=`, `POST /api/models/download_base {model_id}`,
+  `POST /api/custom_models/remove {id, delete_files}`; `/api/loras` дополнен `for_model_name/for_model_installed/for_model_download`;
+  `/api/generate` принимает `params.custom_id` (сервер подставляет model_file/model_file_low/variant и проверяет режимы своих весов).

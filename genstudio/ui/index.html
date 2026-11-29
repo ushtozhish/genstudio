@@ -127,6 +127,7 @@
               <button class="btn small primary" id="loraFind">Найти LoRA на Civitai</button>
               <select id="loraAdd"><option value="">+ Добавить LoRA…</option></select>
               <button class="btn small" id="loraRefresh">Обновить список</button>
+              <button class="btn small" id="loraBake" title="Сделать из модели и подключённых LoRA свои веса — без загрузки LoRA при каждой генерации">Вшить в модель</button>
             </div>
             <div class="muted small mt">«Найти LoRA» — каталог Civitai для выбранной модели: одна кнопка скачивает LoRA, подключает её и добавляет слова-триггеры в промпт. Свои файлы ищутся в папках loras/.</div>
           </details>
@@ -253,7 +254,11 @@
         <div class="row gap wrap">
           <button class="btn" id="customAdd">Добавить свои веса…</button>
           <button class="btn" id="loraImport">Добавить LoRA…</button>
+          <button class="btn primary" id="bakeOpen">Вшить LoRA в модель…</button>
         </div>
+        <div id="bakeStatus" class="hidden"></div>
+        <h3 class="mt2">LoRA</h3>
+        <div id="loraLib" class="muted small">LoRA не найдены.</div>
       </div>
     </div>
   </section>

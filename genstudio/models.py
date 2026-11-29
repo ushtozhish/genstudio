@@ -174,7 +174,8 @@ class ModelManager:
                         if os.environ.get("GENSTUDIO_CI") == "1" or size_matches(f, size) is not False:
                             inst[fid] = {"path": str(p), "source": "found", "size": size,
                                          "installed_at": time.time()}
-            d["custom_models"] = [c for c in d.get("custom_models", []) if Path(c.get("path", "")).exists()]
+            d["custom_models"] = [c for c in d.get("custom_models", []) if Path(c.get("path", "")).exists()
+                                  and (not c.get("path_low") or Path(c["path_low"]).exists())]
         self.cfg.mutate(fn)
         self.last_found = self._adopt_loose_files()
 
@@ -429,7 +430,18 @@ class ModelManager:
             except ValueError:
                 continue
             if not rel.startswith(".."):
-                lib["custom_models"].append({**c, "rel": rel.replace("\\", "/")})
+                item = {**c, "rel": rel.replace("\\", "/")}
+                def _rel(x):
+                    try:
+                        r = os.path.relpath(x, md)
+                    except ValueError:
+                        return None
+                    return None if r.startswith("..") else r.replace("\\", "/")
+                if c.get("path_low"):
+                    item["rel_low"] = _rel(c["path_low"])
+                if c.get("merged_files"):
+                    item["rel_merged"] = [r for r in (_rel(x) for x in c["merged_files"]) if r]
+                lib["custom_models"].append(item)
         try:
             tmp = md / (self.LIB_NAME + ".tmp")
             tmp.write_text(json.dumps(lib, ensure_ascii=False, indent=1), "utf-8")
@@ -463,8 +475,15 @@ class ModelManager:
             for c in lib.get("custom_models") or []:
                 p = folder / c["rel"]
                 if p.exists() and c.get("id") not in have:
-                    c = {k: v for k, v in c.items() if k != "rel"}
+                    rl, rm = c.get("rel_low"), c.get("rel_merged")
+                    c = {k: v for k, v in c.items() if k not in ("rel", "rel_low", "rel_merged")}
                     c["path"] = str(p)
+                    if c.get("path_low"):
+                        if not rl or not (folder / rl).exists():
+                            continue
+                        c["path_low"] = str(folder / rl)
+                    if c.get("merged_files"):
+                        c["merged_files"] = [str(folder / x) for x in rm or []]
                     d.setdefault("custom_models", []).append(c)
         self.cfg.mutate(fn)
         self.ensure_dirs()
@@ -522,16 +541,44 @@ class ModelManager:
         res.sort(key=lambda x: x["name"].lower())
         return res
 
-    def add_custom_model(self, path: str, base_model_id: str, name: str = "", dir_type: str = "diffusion_models") -> dict:
+    def add_custom_model(self, path: str, base_model_id: str, name: str = "", dir_type: str = "diffusion_models",
+                         extra: dict | None = None) -> dict:
+        """extra (для вшитых LoRA): path_low (Wan 14B), variant, part, modes, baked, merged_files."""
         p = Path(path).resolve()
         rec = {"id": "custom_" + uuid.uuid4().hex[:8], "name": name or p.stem, "path": str(p),
                "base_model_id": base_model_id, "dir": dir_type, "added_at": time.time()}
+        for k, v in (extra or {}).items():
+            rec[k] = str(Path(v).resolve()) if k == "path_low" and v else v
         self.cfg.mutate(lambda d: d.setdefault("custom_models", []).append(rec))
         self.write_library()
         return rec
 
-    def remove_custom_model(self, cid: str) -> None:
+    def custom_model(self, cid: str) -> dict | None:
+        return next((c for c in self.cfg.get("custom_models") or [] if c.get("id") == cid), None)
+
+    def remove_custom_model(self, cid: str, delete_files: bool = False) -> list[str]:
+        """Отключить свои веса; delete_files — удалить с диска файлы, созданные вшиванием LoRA
+        (только из папок genstudio_merged внутри папки моделей; файлы каталога и чужие — никогда)."""
+        rec = self.custom_model(cid)
+        removed: list[str] = []
+        if rec and delete_files:
+            md = self.cfg.models_dir
+            for f in rec.get("merged_files") or []:
+                fp = Path(f)
+                try:
+                    inside = md and fp.resolve().parent.name == "genstudio_merged" and \
+                        os.path.normcase(str(fp.resolve())).startswith(os.path.normcase(str(Path(md).resolve())) + os.sep)
+                    if inside and fp.exists():
+                        fp.unlink()
+                        removed.append(str(fp))
+                        side = fp.with_name(fp.name + ".bake.json")
+                        if side.exists():
+                            side.unlink()
+                except OSError as e:
+                    log.warning("не удалось удалить %s: %s", fp, e)
         self.cfg.mutate(lambda d: d.__setitem__("custom_models", [c for c in d.get("custom_models", []) if c.get("id") != cid]))
+        self.write_library()
+        return removed
 
     def custom_models_for(self, model_id: str) -> list[dict]:
         res = []
@@ -539,8 +586,25 @@ class ModelManager:
             if c.get("base_model_id") == model_id and Path(c["path"]).exists():
                 c = dict(c)
                 c["comfy_name"] = self.comfy_name(c["path"], c.get("dir", "diffusion_models")) or Path(c["path"]).name
+                if c.get("path_low"):
+                    if not Path(c["path_low"]).exists():
+                        continue
+                    c["comfy_name_low"] = self.comfy_name(c["path_low"], c.get("dir", "diffusion_models")) or \
+                        Path(c["path_low"]).name
                 res.append(c)
         return res
+
+    def custom_params(self, model_id: str, cid: str) -> dict:
+        """Параметры генерации для своих весов: model_file (+ model_file_low, variant); пусто — не найдено."""
+        c = next((x for x in self.custom_models_for(model_id) if x["id"] == cid), None)
+        if not c:
+            return {}
+        p = {"model_file": c["comfy_name"]}
+        if c.get("comfy_name_low"):
+            p["model_file_low"] = c["comfy_name_low"]
+        if c.get("variant") and self.variant_installed(model_id, c["variant"]):
+            p["variant"] = c["variant"]
+        return p
 
     # ---------- для экрана «Создать» ----------
     def installed_models(self) -> list[dict]:

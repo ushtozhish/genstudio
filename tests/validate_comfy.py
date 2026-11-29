@@ -196,6 +196,63 @@ for kind in ("pose", "depth", "canny"):
 run("wan22_ti2v_5b/t2v/weight_dtype_fp8", "wan22_ti2v_5b", "t2v", {"prompt": "x", "seconds": 1, "weight_dtype": "fp8_e4m3fn"})
 run("ideogram4/t2i/quality", "ideogram4", "t2i", {"prompt": "poster", "quality": "quality"})
 
+# «Вшить LoRA в модель»: граф загрузчик → LoRA → ModelSave/CheckpointSave для каждой модели × варианта × части
+BAKE_LORAS = [{"file": "my_style_lora.safetensors", "strength": 0.8},
+              {"file": "my_detail_lora.safetensors", "strength": 0.5, "target": "low"}]
+for m in cat["models"]:
+    mid = m["id"]
+    for v in m.get("variants") or [{"id": None}]:
+        info = wf.bake_info(mid, v["id"])
+        if not info["supported"]:
+            results.append((f"bake {mid}/{v['id']}: недоступно (ожидаемо) — {info['reason'][:50]}",
+                            mid in wf.BAKE_BLOCKED or not m.get("supported", True) or not m.get("variants"), ""))
+            continue
+        for part in info["parts"]:
+            try:
+                p, saves = wf.build_bake(mid, v["id"], part["id"], BAKE_LORAS, installed, f"GenStudio_bake/t_{mid}")
+            except Exception as e:  # noqa: BLE001
+                results.append((f"bake {mid}/{v['id']}/{part['id']}", False, "build: " + repr(e)))
+                continue
+            kinds = {n["class_type"] for n in p.values()}
+            want = "CheckpointSave" if part["loader"] != "unet" else "ModelSave"
+            okk, err = validate(p)
+            exp_slots = {"high", "low"} if "high" in part["files"] else {"main"}
+            good = okk and want in kinds and set(saves) == exp_slots and all(
+                n["inputs"].get("weight_dtype", "default") == "default" for n in p.values()
+                if n["class_type"] == "UNETLoader")
+            results.append((f"bake {mid}/{v['id']}/{part['id']} -> {want} {sorted(saves)}", good,
+                            "" if okk else json.dumps(err, ensure_ascii=False, default=str)[:1500]))
+            if "high" in part["files"]:
+                for slot in ("high", "low"):
+                    p1, s1 = wf.build_bake(mid, v["id"], part["id"], BAKE_LORAS, installed, "GenStudio_bake/t1",
+                                           only_slots=[slot])
+                    ok1, err1 = validate(p1)
+                    results.append((f"bake {mid}/{v['id']}/{part['id']}/only {slot}",
+                                    ok1 and list(s1) == [slot] and
+                                    sum(n["class_type"] == "UNETLoader" for n in p1.values()) == 1, str(err1)[:800]))
+                p2, s2 = wf.build_bake(mid, v["id"], part["id"], [{"file": "my_style_lora.safetensors",
+                                                                   "target": "high"}], installed, "GenStudio_bake/t2")
+                ok2, err2 = validate(p2)
+                results.append((f"bake {mid}/{v['id']}/{part['id']}/only-high-lora", ok2 and list(s2) == ["high"],
+                                str(err2)[:800]))
+# вшивание в свои веса (base_override) и SDXL: LoRA и в энкодер
+p, _s = wf.build_bake("wan22_ti2v_5b", "fp16", "main", BAKE_LORAS[:1], installed, "GenStudio_bake/ov",
+                      base_override={"main": "my_finetune.safetensors"})
+okk, err = validate(p)
+results.append(("bake wan5b base_override", okk, str(err)[:800]))
+p, _s = wf.build_bake("sdxl", "fp16", "main", BAKE_LORAS, installed, "GenStudio_bake/sdxl")
+results.append(("bake sdxl uses LoraLoader (model+clip)", any(n["class_type"] == "LoraLoader" for n in p.values()), ""))
+for label, args_ in [("expect-error: bake LTX-2.3", ("ltx23", "dev_fp8", "main", BAKE_LORAS)),
+                     ("expect-error: bake без LoRA", ("wan22_ti2v_5b", "fp16", "main", [])),
+                     ("expect-error: bake 14B, LoRA не в ту часть", ("wan22_14b", "fp8", "t2v",
+                                                                     [{"file": "my_style_lora.safetensors", "target": "x"}])),
+                     ("expect-error: bake без файла модели", ("qwen_image", "bf16", "main", BAKE_LORAS))]:
+    try:
+        wf.build_bake(*args_, installed if "без файла" not in label else {}, "GenStudio_bake/e")
+        results.append((label, False, "ошибки не было"))
+    except wf.WorkflowError as e:
+        results.append((label, True, str(e)[:80]))
+
 # Ожидаемые отказы (понятные ошибки)
 for label, mid, mode, params, files, inst in [
     ("expect-error: i2v без картинки", "wan22_ti2v_5b", "i2v", {"prompt": "x"}, {}, installed),

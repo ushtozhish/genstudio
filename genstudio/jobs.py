@@ -60,6 +60,7 @@ class JobState:
         self.stop_requested = False
         self.calib_index = 0
         self.calib_total = 0
+        self.extra: dict[str, Any] = {}   # bake: name, custom_id, files
 
     def as_dict(self) -> dict:
         el = (self.t_end or time.time()) - self.t_start
@@ -72,7 +73,7 @@ class JobState:
                 "steps": self.steps, "elapsed": round(el, 1), "eta": None if self.eta is None else round(self.eta, 1),
                 "estimate": self.estimate, "percent": pct, "outputs": self.outputs, "error": self.error,
                 "history_id": self.history_id, "calib_index": self.calib_index, "calib_total": self.calib_total,
-                "model_id": self.req.get("model_id"), "mode_id": self.req.get("mode_id")}
+                "model_id": self.req.get("model_id"), "mode_id": self.req.get("mode_id"), "extra": self.extra}
 
 
 class Generator:
@@ -91,6 +92,7 @@ class Generator:
         self.engine_ready = False
         # очередь следующих генераций (каждая — со своей моделью, режимом и настройками)
         self.queue: list[dict] = list(cfg.get("gen_queue") or [])
+        self.baker = None   # bake.Baker — задаёт App
         self._qseq = max([int(q.get("id", 0)) for q in self.queue] or [0])
 
     # ---------- калибровка по машине ----------
@@ -182,7 +184,10 @@ class Generator:
         item = self.queue.pop(0)
         self._save_queue()
         try:
-            self.start(item["req"])
+            if (item.get("req") or {}).get("kind") == "bake":
+                self.start_bake(item["req"])
+            else:
+                self.start(item["req"])
         except RuntimeError:
             self.queue.insert(0, item)
             self._save_queue()
@@ -195,6 +200,35 @@ class Generator:
         self.task = asyncio.create_task(self._run(self.job))
         self.on_change()
         return self.job
+
+    def start_bake(self, req: dict) -> JobState:
+        """«Вшить LoRA в модель» — отдельный вид работы, но через ту же очередь и тот же движок."""
+        if self.busy():
+            raise RuntimeError("Генерация уже идёт")
+        if self.baker is None:
+            raise RuntimeError("Вшивание LoRA недоступно")
+        self.job = JobState({**req, "params": {}}, kind="bake")
+        self.job.phase = "Проверка…"
+        self.task = asyncio.create_task(self._run_bake(self.job))
+        self.on_change()
+        return self.job
+
+    async def _run_bake(self, j: JobState) -> None:
+        try:
+            await self.baker.run(self, j)
+        except asyncio.CancelledError:
+            j.status, j.phase = "stopped", "Остановлено"
+            j.t_end = time.time()
+        except Exception as e:  # noqa: BLE001
+            log.exception("вшивание LoRA")
+            j.status, j.error, j.phase = "error", humanize_error(str(e)), "Ошибка"
+            j.t_end = time.time()
+        if j.status not in ("done", "error", "stopped"):
+            j.status, j.phase = "stopped", "Остановлено"
+            j.t_end = time.time()
+        self.on_change()
+        await asyncio.sleep(0.3)
+        self.kick()
 
     def start_calibration(self, model_id: str, mode_id: str, width: int, height: int) -> JobState:
         if self.busy():

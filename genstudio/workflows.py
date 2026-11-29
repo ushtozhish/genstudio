@@ -1286,3 +1286,172 @@ def required_files(model_id: str, mode_id: str, params: dict | None = None,
 def pick_variant(model: dict, hw: dict):
     from . import estimator  # noqa: WPS433
     return estimator.pick_variant(model, hw)
+
+
+# ------------------------------------------------------------------ «Вшить LoRA в модель»
+# Граф: загрузчик диффузионной модели ровно как в генерации (UNETLoader с файлом варианта; для чекпойнтов —
+# CheckpointLoaderSimple) → цепочка LoraLoaderModelOnly (SDXL: LoraLoader, модель + энкодер) → ModelSave
+# (чекпойнты: CheckpointSave). Файл пишется в папку вывода ComfyUI: <output>/<prefix>_00001_.safetensors.
+# weight_dtype всегда "default": вшиваем в веса в том виде, в каком они лежат в файле (FP16 остаётся FP16).
+
+BAKE_BLOCKED = {
+    "ltx23": ("LTX-2.3 хранится одним чекпойнтом: модель + видео-VAE + аудио-VAE + текстовый коннектор. ComfyUI "
+              "умеет сохранить из него только модель и видео-VAE — звук и текстовая часть пропали бы, и файл не "
+              "запустился бы. Подключайте LoRA при генерации (блок «LoRA» на вкладке «Создать»)."),
+}
+
+
+def _bake_parts_raw(model_id: str, variant: dict | None) -> list[dict]:
+    """Части модели, в которые можно вшить LoRA: [{id, title, files: {main|high|low: file_id}, modes, loader}]."""
+    vid = (variant or {}).get("id")
+    vf = set((variant or {}).get("files") or [])
+
+    def vfile(*c):
+        for x in c:
+            if x in vf:
+                return x
+        return c[0]
+
+    P = lambda pid, title, files, modes, loader="unet": {"id": pid, "title": title, "files": files,  # noqa: E731
+                                                          "modes": modes, "loader": loader}
+    if model_id == "wan22_ti2v_5b":
+        return [P("main", "Основная модель (текст → видео, кадр → видео, фото)", {"main": "wan22_ti2v_5b_fp16"},
+                  ["t2v", "t2i", "i2v"]),
+                P("fun_control", "Fun Control 5B (управление глубиной / контуром / позой)",
+                  {"main": "wan22_fun_control_5b_bf16"}, ["depth"]),
+                P("fun_inpaint", "Fun Inpaint 5B (первый + последний кадр)", {"main": "wan22_fun_inpaint_5b_bf16"},
+                  ["flf"])]
+    if model_id == "wan22_14b":
+        prec = "fp16" if vid == "fp16" else "fp8"
+        return [P("t2v", "Текст → видео / фото (high + low noise)",
+                  {"high": f"wan22_t2v_high_14b_{prec}", "low": f"wan22_t2v_low_14b_{prec}"}, ["t2v", "t2i"]),
+                P("i2v", "Кадр → видео, первый + последний кадр (high + low noise)",
+                  {"high": f"wan22_i2v_high_14b_{prec}", "low": f"wan22_i2v_low_14b_{prec}"}, ["i2v", "flf"])]
+    if model_id == "hunyuan15":
+        return [P("t2v", "Текст → видео", {"main": "hy15_720p_t2v_fp16"}, ["t2v"]),
+                P("i2v", "Кадр → видео", {"main": "hy15_720p_i2v_fp16"}, ["i2v"])]
+    if model_id == "flux1_dev" and vid == "dev_fp8_ckpt":
+        return [P("main", "Чекпойнт целиком (модель + энкодеры + VAE)", {"main": "flux1_dev_fp8_ckpt"}, [], "ckpt")]
+    if model_id == "sdxl":
+        return [P("main", "Чекпойнт целиком (LoRA вшивается и в модель, и в текстовый энкодер)",
+                  {"main": "sdxl_base"}, [], "ckpt_clip")]
+    single = {
+        "ltx25": lambda: vfile("ltx25_int8", "ltx25_fp8_unsloth"),
+        "minimax_h3": lambda: "mmh3_int8",
+        "krea2_turbo": lambda: vfile("krea2_turbo_fp8", "krea2_turbo_int8"),
+        "flux2_dev": lambda: "flux2_dev_fp8mixed",
+        "flux2_klein_4b": lambda: vfile("klein4b_bf16", "klein4b_fp8"),
+        "flux2_klein_9b": lambda: "klein9b_fp8",
+        "flux1_dev": lambda: vfile("flux1_krea_dev_fp8", "flux1_dev_fp16"),
+        "qwen_image": lambda: vfile("qwen_image_fp8", "qwen_image_bf16"),
+        "ideogram4": lambda: "ideogram4_int8" if vid == "int8" else "ideogram4_fp8",
+    }
+    if model_id in single:
+        title = "Основная модель" + (" (unconditional-модель не меняется)" if model_id == "ideogram4" else "")
+        return [P("main", title, {"main": single[model_id]()}, [])]
+    return []
+
+
+def _precision_of(name: str) -> str:
+    n = (name or "").lower()
+    if n.endswith(".gguf") or "gguf" in n:
+        return "gguf"
+    if "nvfp4" in n or "_fp4" in n or "mxfp4" in n:
+        return "nvfp4"
+    if "int8" in n or "int4" in n:
+        return "int8"
+    if "fp8" in n or "e4m3" in n or "e5m2" in n:
+        return "fp8"
+    if "bf16" in n:
+        return "bf16"
+    if "fp32" in n:
+        return "fp32"
+    return "fp16"
+
+
+def bake_info(model_id: str, variant_id: str | None = None) -> dict:
+    """Можно ли вшивать LoRA в модель/вариант: {supported, reason, parts, precision, full_variant, lora_target}.
+    precision — по файлам частей ("fp16"/"bf16"/"fp8"/"int8"/"nvfp4"/"gguf")."""
+    try:
+        m = _model(model_id)
+    except WorkflowError as e:
+        return {"supported": False, "reason": str(e), "parts": []}
+    if model_id in BAKE_BLOCKED:
+        return {"supported": False, "reason": BAKE_BLOCKED[model_id], "parts": []}
+    if model_id not in _BUILDERS or m.get("supported") is False:
+        return {"supported": False, "reason": m.get("unsupported_reason") or "Модель не поддерживается", "parts": []}
+    vs = m.get("variants") or []
+    v = next((x for x in vs if x.get("id") == variant_id), vs[0] if vs else None)
+    files = load_catalog().get("files", {})
+    parts = _bake_parts_raw(model_id, v)
+    if not parts:
+        return {"supported": False, "reason": "Для этой модели вшивание LoRA не предусмотрено", "parts": []}
+    for p in parts:
+        p["precision"] = _precision_of(" ".join(f + " " + (files.get(f) or {}).get("filename", f) for f in p["files"].values()))
+        p["dir"] = (files.get(next(iter(p["files"].values()))) or {}).get("dir", "diffusion_models")
+    prec = parts[0]["precision"]
+    full = None
+    for x in vs:   # вариант модели в полной точности — рекомендовать при FP8/INT8
+        xp = _bake_parts_raw(model_id, x)
+        if xp and all(_precision_of(" ".join(f + " " + (files.get(f) or {}).get("filename", f) for f in q["files"].values()))
+                      in ("fp16", "bf16", "fp32") for q in xp[:1]):
+            full = {"id": x["id"], "title": x.get("title", x["id"])}
+            break
+    return {"supported": True, "reason": "", "parts": parts, "precision": prec, "full_variant": full,
+            "variant": (v or {}).get("id"), "lora_target": model_id == "wan22_14b",
+            "lora_clip": model_id == "sdxl"}
+
+
+def build_bake(model_id: str, variant_id: str | None, part_id: str, loras: list, installed_files: dict,
+               prefix: str, base_override: dict | None = None, only_slots: list | None = None) -> tuple[dict, dict]:
+    """Граф «вшить LoRA». Возвращает (prompt, saves): saves = {"main"|"high"|"low": filename_prefix} —
+    только для частей, в которые реально попадает хотя бы одна LoRA. base_override: {"main"/"high"/"low":
+    имя файла как видит ComfyUI} — вшивать в свои веса вместо файла каталога. only_slots — собрать граф только
+    для этих частей (Wan 14B: high и low по очереди, чтобы в ОЗУ одновременно была одна модель)."""
+    info = bake_info(model_id, variant_id)
+    if not info["supported"]:
+        raise WorkflowError(info["reason"])
+    part = next((p for p in info["parts"] if p["id"] == part_id), None)
+    if part is None:
+        raise WorkflowError(f"Неизвестная часть модели: {part_id}")
+    if info["precision"] == "gguf" or part["precision"] == "gguf":
+        raise WorkflowError("GGUF-веса нельзя изменить: ComfyUI не умеет сохранять квантованный GGUF. "
+                            "Выберите вариант модели FP16/BF16 или FP8.")
+    los = [lo for lo in (loras or []) if (lo.get("file") or lo.get("name"))]
+    if not los:
+        raise WorkflowError("Выберите хотя бы одну LoRA")
+    inst = installed_files or {}
+    over = base_override or {}
+
+    def fname(slot):
+        if over.get(slot):
+            return over[slot]
+        fid = part["files"][slot]
+        if fid not in inst:
+            raise MissingFilesError([fid])
+        return inst[fid]
+
+    g = _G()
+    saves: dict[str, str] = {}
+    if part["loader"] in ("ckpt", "ckpt_clip"):
+        ck = g.add("CheckpointLoaderSimple", ckpt_name=fname("main"))
+        if part["loader"] == "ckpt_clip":
+            model, clip = _apply_loras(g, _o(ck, 0), los, clip_ref=_o(ck, 1))
+        else:
+            model, clip = _apply_loras(g, _o(ck, 0), los), _o(ck, 1)
+        g.add("CheckpointSave", model=model, clip=clip, vae=_o(ck, 2), filename_prefix=prefix + "_main")
+        saves["main"] = prefix + "_main"
+        return g.nodes, saves
+    slots = ["high", "low"] if "high" in part["files"] else ["main"]
+    for slot in slots:
+        target = slot if slot in ("high", "low") else "both"
+        mine = [lo for lo in los if target == "both" or lo.get("target", "both") in ("both", target)]
+        if not mine or (only_slots and slot not in only_slots):
+            continue
+        m = _o(g.add("UNETLoader", unet_name=fname(slot), weight_dtype="default"))
+        m = _apply_loras(g, m, mine, target)
+        g.add("ModelSave", model=m, filename_prefix=f"{prefix}_{slot}")
+        saves[slot] = f"{prefix}_{slot}"
+    if not saves:
+        raise WorkflowError("Ни одна LoRA не попадает в выбранную часть модели (проверьте «куда вшить»)")
+    return g.nodes, saves

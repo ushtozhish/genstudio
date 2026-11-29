@@ -73,6 +73,26 @@ class Fake:
         self.running = pid
         try:
             await self.send(cid, "execution_start", {"prompt_id": pid, "timestamp": time.time()})
+            saves = [n for n in prompt.values() if n.get("class_type") in ("ModelSave", "CheckpointSave")]
+            if saves:
+                # как настоящий ModelSave: без прогресса, пишет <output>/<prefix>_00001_.safetensors, outputs пустые
+                await self.send(cid, "executing", {"node": "1", "prompt_id": pid})
+                await asyncio.sleep(self.step_delay * 3)
+                for n in saves:
+                    pre = n["inputs"]["filename_prefix"]
+                    d = self.out_dir / os.path.dirname(pre)
+                    d.mkdir(parents=True, exist_ok=True)
+                    cnt = 1
+                    while (d / f"{os.path.basename(pre)}_{cnt:05d}_.safetensors").exists():
+                        cnt += 1
+                    hdr = json.dumps({"__metadata__": {"fake": "ModelSave", "class": n["class_type"]}}).encode()
+                    (d / f"{os.path.basename(pre)}_{cnt:05d}_.safetensors").write_bytes(
+                        len(hdr).to_bytes(8, "little") + hdr + b"\0" * 4096)
+                self.history[pid] = {"prompt": [0, pid, prompt], "outputs": {},
+                                     "status": {"status_str": "success", "completed": True, "messages": []}}
+                await self.send(cid, "execution_success", {"prompt_id": pid})
+                await self.send(cid, "executing", {"node": None, "prompt_id": pid})
+                return
             steps, frames, prefix = 4, 1, "GenStudio/out"
             for nid, n in prompt.items():
                 ins = n.get("inputs", {})

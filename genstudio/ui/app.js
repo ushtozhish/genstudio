@@ -217,6 +217,7 @@ function onLive(st) {
   renderEnginePill(st.engine);
   renderDlPill(st.downloads);
   renderJob(st.job);
+  renderBakeStatus(st.job);
   renderQueue(st.queue || []);
   renderBanners();
   if ($("#screen-models").classList.contains("on")) {
@@ -363,11 +364,16 @@ function onModelChange(applyDefaults) {
   b.append(verdictBadge(m.verdict) || "", censorBadge(m.censorship) || "");
   if (m.censorship && m.censorship.note) b.append(h("span", { class: "badge" }, m.censorship.note));
   if (m.error) b.append(h("span", { class: "badge err" }, m.error));
+  const cw = F.custom ? (m.custom || []).find((c) => c.id === F.custom) : null;
+  if (cw && cw.baked) b.append(h("span", { class: "badge ok", title: (cw.baked.loras || []).map((l) => `${l.title || l.file} (${l.strength})`).join(", ") },
+    "вшиты LoRA: " + (cw.baked.loras || []).length));
+  const modes = cw && cw.modes && cw.modes.length ? m.modes.filter((x) => cw.modes.includes(x.id)) : m.modes;
   const tabs = $("#modeTabs"); tabs.innerHTML = "";
-  for (const md of m.modes) {
+  for (const md of modes) {
     tabs.append(h("button", { dataset: { mode: md.id }, class: md.id === F.mode ? "on" : "", onclick: () => { F.mode = md.id; onModeChange(true); } }, md.title || md.id));
   }
-  if (!m.modes.find((x) => x.id === F.mode)) { F.mode = m.modes[0] ? m.modes[0].id : ""; applyDefaults = true; }
+  if (!modes.find((x) => x.id === F.mode)) { F.mode = modes[0] ? modes[0].id : ""; applyDefaults = true; }
+  fillLoraSelect(); renderLoras();
   onModeChange(applyDefaults);
 }
 function onModeChange(applyDefaults) {
@@ -765,10 +771,63 @@ function renderOptions(mode) {
 // ---------- LoRA ----------
 async function loadLoras() {
   try { S.loras = await api("/api/loras", undefined, { quiet: true }); } catch (e) { S.loras = []; }
-  const sel = $("#loraAdd"); sel.innerHTML = "";
-  sel.append(h("option", { value: "" }, S.loras.length ? "+ Добавить LoRA…" : "LoRA не найдены"));
-  for (const l of S.loras) sel.append(h("option", { value: l.file }, `${l.title || l.name} (${fmtGB(l.size_gb)})`));
+  fillLoraSelect();
   renderLoras();
+  renderLoraLib();
+}
+// LoRA для текущей модели — сверху; для других моделей и без описания — отдельными группами (всё равно можно выбрать)
+function loraGroups(list, modelId) {
+  const g = { this: [], other: [], unknown: [] };
+  for (const l of list || []) g[!l.for_model ? "unknown" : l.for_model === modelId ? "this" : "other"].push(l);
+  return g;
+}
+function loraTitle(l) { return l.title || l.name || l.file; }
+function fillLoraSelect() {
+  const sel = $("#loraAdd"); sel.innerHTML = "";
+  sel.append(h("option", { value: "" }, (S.loras || []).length ? "+ Добавить LoRA…" : "LoRA не найдены"));
+  const g = loraGroups(S.loras, F.model);
+  const m = curModel();
+  const grp = (label, items, fmt) => { if (items.length) sel.append(h("optgroup", { label }, items.map((l) => h("option", { value: l.file }, fmt(l))))); };
+  grp(m ? `Для этой модели (${m.name})` : "Для этой модели", g.this, (l) => `${loraTitle(l)} (${fmtGB(l.size_gb)})`);
+  grp("Для другой модели", g.other, (l) => `${loraTitle(l)} — для другой модели: ${l.for_model_name || l.for_model}${l.for_model_installed === false ? " (не установлена)" : ""}`);
+  grp("Модель неизвестна (свои файлы)", g.unknown, (l) => `${loraTitle(l)} (${fmtGB(l.size_gb)})`);
+}
+// «Для модели X — она не установлена» + «Скачать X (N ГБ)»
+function loraForInfo(l, modelId) {
+  const box = h("div", { class: "lora-for" });
+  if (!l || !l.for_model) { box.append(h("span", { class: "badge", title: "LoRA без описания: неизвестно, для какой модели она сделана" }, "модель неизвестна")); return box; }
+  if (l.for_model === modelId) { box.append(h("span", { class: "badge ok" }, "для этой модели")); return box; }
+  if (modelId) box.append(h("span", { class: "badge warn", title: "LoRA сделана для другой модели — с этой результат, скорее всего, будет испорчен" }, `для другой модели: ${l.for_model_name || l.for_model}`));
+  else box.append(h("span", { class: "badge" }, `для модели: ${l.for_model_name || l.for_model}`));
+  if (l.for_model_installed === false) box.append(baseDownloadRow(l.for_model_download, l.for_model_name || l.for_model));
+  return box;
+}
+function baseDownloadRow(dl, name) {
+  const row = h("div", { class: "lora-dl" }, h("span", { class: "muted small" }, `Для модели ${name} — она не установлена.`));
+  if (!dl) return row;
+  if (dl.downloading) { row.append(h("span", { class: "badge" }, "скачивается…")); return row; }
+  if (dl.manual) { row.append(h("button", { class: "btn small", onclick: () => switchTab("models") }, `Открыть «${name}» в «Моделях»`)); return row; }
+  row.append(h("button", { class: "btn small primary", title: dl.variant_title ? `Вариант: ${dl.variant_title}` : "", onclick: (e) => downloadBase(dl.model_id, name, e.target) },
+    `Скачать ${name} (${fmtGB(dl.need_gb)})`));
+  return row;
+}
+async function downloadBase(modelId, name, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api("/api/models/download_base", { model_id: modelId });
+    toast(r.already ? `«${name}» уже установлена` : `Скачивание «${name}» (${r.variant_title}) началось — прогресс в «Моделях» и вверху окна`, "ok");
+    loadLoras();
+  } catch (e) { if (btn) btn.disabled = false; }
+}
+function renderLoraLib() {
+  const box = $("#loraLib"); if (!box) return;
+  box.innerHTML = "";
+  const list = S.loras || [];
+  if (!list.length) { box.textContent = "LoRA не найдены. Скачайте с Civitai («Создать» → LoRA → «Найти LoRA») или добавьте свой файл."; return; }
+  box.className = "";
+  for (const l of list) {
+    box.append(h("div", { class: "list-row" }, h("div", { class: "p" }, loraTitle(l), h("div", { class: "muted small" }, `${l.file} · ${fmtGB(l.size_gb)}`), loraForInfo(l, null))));
+  }
 }
 $("#loraAdd").onchange = (e) => {
   const f = e.target.value; if (!f) return;
@@ -786,11 +845,14 @@ function renderLoras() {
     const meta = (S.loras || []).find((x) => x.file === l.file) || {};
     box.append(h("div", { class: "lora-item" }, h("div", { class: "nm", title: l.file }, meta.title || meta.name || l.file),
       h("button", { class: "btn small", onclick: () => { F.loras = F.loras.filter((x) => x !== l); renderLoras(); saveUi(); } }, "Убрать"),
+      h("div", { class: "sl" }, loraForInfo(meta.file ? meta : null, F.model)),
       h("div", { class: "sl" }, h("span", { class: "muted small" }, "Сила"), rng, num),
       meta.trained_words && meta.trained_words.length ? h("div", { class: "words muted" }, "Слова-триггеры: " + meta.trained_words.join(", ")) : null));
   }
   $("#loraCount").textContent = F.loras.length ? `(${F.loras.length})` : "";
+  const bb = $("#loraBake"); if (bb) bb.disabled = !F.loras.length;
 }
+$("#loraBake").onclick = () => openBake({ model: F.model, variant: (curModel() || {}).variant, loras: F.loras.map((l) => ({ ...l })) });
 
 // ---------- прогноз ----------
 let estSeq = 0;
@@ -851,7 +913,7 @@ async function generate() {
     seed: F.seedRandom ? -1 : F.seed, loras: F.loras.map((l) => ({ file: l.file, strength: l.strength })),
     te_device: F.teCpu ? "cpu" : "default" };
   if (mode.is_video) { params.fps = F.fps; if (F.photo) params.photo = true; else params.seconds = F.seconds; } else params.photo = true;
-  if (F.custom) { const c = (m.custom || []).find((x) => x.id === F.custom); if (c) params.model_file = c.comfy_name; }
+  if (F.custom) { const c = (m.custom || []).find((x) => x.id === F.custom); if (c) { params.model_file = c.comfy_name; params.custom_id = c.id; } }
   const files = {};
   for (const [k, v] of Object.entries(F.files)) if (v) files[k] = v;
   const allowed = allowedRoles(mode);
@@ -885,7 +947,8 @@ function renderJob(job) {
   const indet = active && (job.percent === null || job.percent === undefined);
   prog.classList.toggle("indet", indet);
   bar.style.width = (job.percent || 0) + "%";
-  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : "") + (job.phase || "");
+  const bakeJ = job.kind === "bake";
+  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : "") + (job.phase || "");
   $("#progEta").textContent = active ? `прошло ${fmtClock(job.elapsed)}` + (job.eta !== null && job.eta !== undefined ? ` · осталось ${fmtDur(job.eta)}` : "") : "";
   const ge = $("#genError");
   if (job.status === "error" && job.error) { ge.textContent = job.error; setVisible(ge, true); } else if (active) setVisible(ge, false);
@@ -896,9 +959,14 @@ function renderJob(job) {
       S.doneAt = Date.now();
       if (!calib && job.outputs && job.outputs.length) { showOutput(job.outputs[0], job.history_id); Promise.resolve(loadHistory()).then(() => renderGenInfo(job.history_id)); toast("Готово за " + fmtClock(job.elapsed), "ok"); }
       if (calib) { toast("Замер скорости завершён — прогноз уточнён", "ok"); renderSettings(); }
+      if (bakeJ) {
+        toast(`Свои веса «${(job.extra || {}).name || ""}» готовы — выберите их в списке «Модель» на вкладке «Создать»`, "ok");
+        Promise.resolve(reloadSettings()).then(() => { renderCustom(); loadInstalled(); });
+      }
       estimate();
     }
     if (job.status === "error" && was && was !== "error" && calib) toast("Замер не удался: " + job.error, "err");
+    if (job.status === "error" && was && was !== "error" && bakeJ) toast("Вшивание LoRA не удалось: " + job.error, "err");
   }
   const ci = $("#calibInfo");
   if (calib && ci) ci.textContent = active ? `Идёт замер ${job.calib_index}/${job.calib_total}: ${job.phase}` : job.status === "done" ? "Замер завершён." : job.error || "";
@@ -1239,8 +1307,19 @@ function renderCustom() {
   const s = S.settings; if (!s) return;
   const names = {}; if (S.catalog) for (const m of S.catalog.models) names[m.id] = m.name;
   for (const c of s.custom_models || []) {
-    box.append(h("div", { class: "list-row" }, h("div", { class: "p" }, c.name, h("div", { class: "muted small" }, `на основе ${names[c.base_model_id] || c.base_model_id} · ${c.path}`)),
-      h("button", { class: "btn small", onclick: async () => { await api("/api/custom_models/remove", { id: c.id }); await reloadSettings(); renderCustom(); loadInstalled(); } }, "Убрать")));
+    const bk = c.baked;
+    const info = h("div", { class: "p" }, c.name, h("div", { class: "muted small" }, `на основе ${names[c.base_model_id] || c.base_model_id}` + (bk ? ` · ${bk.variant_title || bk.variant || ""}${bk.part_title ? " · " + bk.part_title : ""}` : "") + ` · ${c.path}` + (c.path_low ? ` + ${c.path_low}` : "")));
+    if (bk) info.append(h("div", { class: "small baked" }, "Вшиты LoRA: " + (bk.loras || []).map((l) => `${l.title || l.file} (сила ${l.strength}${l.target && l.target !== "both" ? ", " + (l.target === "high" ? "high noise" : "low noise") : ""})`).join(", ")));
+    box.append(h("div", { class: "list-row" }, info,
+      h("button", { class: "btn small", onclick: async () => {
+        let del = false;
+        if ((c.merged_files || []).length) {
+          const r = await modal("Убрать свои веса", h("p", {}, `«${c.name}» — файл создан вшиванием LoRA. Удалить его с диска или только убрать из списка?`),
+            [{ text: "Отмена", value: null }, { text: "Только убрать из списка", value: "keep" }, { text: "Удалить файл с диска", value: "del", cls: "danger" }]);
+          if (!r) return; del = r === "del";
+        }
+        await api("/api/custom_models/remove", { id: c.id, delete_files: del }); await reloadSettings(); renderCustom(); loadInstalled();
+      } }, "Убрать")));
   }
 }
 $("#customAdd").onclick = async () => {
@@ -1835,7 +1914,8 @@ async function cvWatch(items) {
     if (it.status === "done") {
       CV.pending.delete(fid);
       await loadLoras();
-      attachLora(p.file, p.words, p.title);
+      if (p.attach === false) toast(`LoRA «${p.title}» скачана (для модели «${p.model_name}»)`, "ok");
+      else attachLora(p.file, p.words, p.title);
     } else if (it.status === "error") {
       CV.pending.delete(fid);
       toast(`LoRA «${p.title}»: ${it.error}`, "err");
@@ -1848,7 +1928,7 @@ function cvUpdateCard(fid, p) {
   if (!st) return;
   if (p.status === "error") { st.className = "lb-status err"; st.textContent = p.error || "ошибка"; return; }
   st.className = "lb-status muted";
-  st.textContent = p.status === "done" ? "Скачана и подключена ✓" : `${CV_STATUS[p.status] || p.status}${p.percent != null ? " · " + Math.round(p.percent) + "%" : ""}`;
+  st.textContent = p.status === "done" ? (p.attach === false ? "Скачана ✓" : "Скачана и подключена ✓") : `${CV_STATUS[p.status] || p.status}${p.percent != null ? " · " + Math.round(p.percent) + "%" : ""}`;
 }
 function cvPreview(v, blurOn) {
   const img = (v.images || [])[0];
@@ -1889,11 +1969,11 @@ function cvCard(it, blurOn) {
         e.target.disabled = true;
         try {
           const r = await api("/api/civitai/download", { model_id: CV.model.id, model: { name: it.name, page: it.page, creator: it.creator }, version: v });
-          if (r.exists) { await loadLoras(); attachLora(v.file, v.trained_words, it.name); v.installed = true; render(); return; }
-          CV.pending.set(fid, { file: v.file, words: v.trained_words, title: it.name, status: "queued" });
+          if (r.exists) { await loadLoras(); if (CV.model.id === F.model) attachLora(v.file, v.trained_words, it.name); v.installed = true; render(); return; }
+          CV.pending.set(fid, { file: v.file, words: v.trained_words, title: it.name, status: "queued", attach: CV.model.id === F.model, model_name: CV.model.name });
           cvUpdateCard(fid, CV.pending.get(fid));
         } catch (err) { e.target.disabled = false; }
-      } }, "Скачать и подключить"));
+      } }, CV.model.id === F.model ? "Скачать и подключить" : "Скачать"));
     }
     acts.append(h("button", { class: "btn small", onclick: () => api("/api/open_url", { url: it.page }) }, "Страница"));
     card.append(acts);
@@ -1927,12 +2007,36 @@ async function cvSearch(reset) {
   } catch (e) { note.textContent = "Civitai недоступен. Проверьте интернет и попробуйте ещё раз."; }
   finally { CV.busy = false; }
 }
+async function cvModelBanner() {
+  const box = $("#lbModelNote"); if (!box) return;
+  box.innerHTML = "";
+  if (CV.model.installed) return;
+  try {
+    const info = await api("/api/models/base_info?model_id=" + encodeURIComponent(CV.model.id), undefined, { quiet: true });
+    if (info.installed) return;
+    box.append(h("div", { class: "note warn" }, `LoRA ищутся для модели «${CV.model.name}» — она не установлена. Скачанные LoRA не подключаются к текущей модели.`,
+      baseDownloadRow(info, CV.model.name)));
+  } catch (e) { /* */ }
+}
 async function openLoraBrowser() {
   const m = curModel();
   if (!m) { toast("Сначала выберите модель", "err"); return; }
-  CV.model = m;
+  CV.model = { id: m.id, name: m.name, installed: true };
+  if (!S.catalog) { try { S.catalog = await api("/api/catalog"); } catch (e) { /* */ } }
+  const instIds = new Set((S.installed || []).map((x) => x.id));
+  const cms = ((S.catalog && S.catalog.models) || []).filter((x) => x.supported !== false);
+  const mSel = h("select", { id: "lbModel", onchange: () => {
+    const x = cms.find((c) => c.id === mSel.value) || m;
+    CV.model = { id: x.id, name: x.name, installed: instIds.has(x.id) };
+    cvModelBanner(); cvSearch(true);
+  } },
+    h("optgroup", { label: "Установленные" }, cms.filter((x) => instIds.has(x.id)).map((x) => h("option", { value: x.id }, x.name))),
+    h("optgroup", { label: "Не установлены" }, cms.filter((x) => !instIds.has(x.id)).map((x) => h("option", { value: x.id }, x.name + " (не установлена)"))));
+  mSel.value = m.id;
   const addWords = h("input", { type: "checkbox", checked: CV.addWords !== false, onchange: (e) => { CV.addWords = e.target.checked; } });
   const body = h("div", {},
+    h("div", { class: "lb-controls" }, h("label", { class: "inline" }, "Модель", mSel)),
+    h("div", { id: "lbModelNote" }),
     h("div", { class: "lb-controls" },
       h("input", { type: "search", id: "lbQuery", placeholder: "Поиск: стиль, персонаж, движение камеры…", onkeydown: (e) => { if (e.key === "Enter") cvSearch(true); } }),
       h("select", { id: "lbSort" }, h("option", { value: "popular" }, "Популярные"), h("option", { value: "rated" }, "Лучший рейтинг"), h("option", { value: "liked" }, "Больше лайков"), h("option", { value: "new" }, "Новые")),
@@ -1945,7 +2049,7 @@ async function openLoraBrowser() {
     h("div", { class: "lb-grid", id: "lbGrid" }),
     h("div", { style: "text-align:center;margin-top:12px" }, h("button", { class: "btn hidden", id: "lbMore", onclick: () => cvSearch(false) }, "Показать ещё")));
   $("#modal").classList.add("wide");
-  const p = modal(`LoRA с Civitai для «${m.name}»`, body, [{ text: "Готово", value: true, cls: "primary" }]);
+  const p = modal("LoRA с Civitai", body, [{ text: "Готово", value: true, cls: "primary" }]);
   $("#lbSort").onchange = () => cvSearch(true);
   $("#lbPeriod").onchange = () => cvSearch(true);
   cvSearch(true);
@@ -2090,3 +2194,152 @@ function renderQueue(q) {
   setVisible(box, true);
   updateGenButton();
 }
+
+// ====================== «Вшить LoRA в модель» ======================
+const PREC_T = { fp16: "FP16", bf16: "BF16", fp32: "FP32", fp8: "FP8", int8: "INT8", nvfp4: "NVFP4", gguf: "GGUF" };
+function renderBakeStatus(job) {
+  const box = $("#bakeStatus"); if (!box) return;
+  const on = job && job.kind === "bake";
+  const active = on && !["done", "error", "stopped"].includes(job.status);
+  box.className = "bake-status";
+  setVisible(box, !!on && (active || job.status === "error"));
+  if (!on) return;
+  box.innerHTML = "";
+  box.append(h("div", { class: "row between wrap gap" }, h("b", {}, `Вшивание LoRA: ${(job.extra || {}).name || ""}`),
+    active ? h("button", { class: "btn small", onclick: () => api("/api/stop", {}) }, "Остановить") : null));
+  if (active) {
+    const pr = h("div", { class: "progress" + (job.percent == null ? " indet" : "") }, h("div", { class: "bar", style: `width:${job.percent || 0}%` }));
+    box.append(pr, h("div", { class: "muted small mt" }, `${job.phase || ""} · прошло ${fmtClock(job.elapsed)}` + (job.eta != null ? ` · осталось ${fmtDur(job.eta)}` : "")));
+  } else if (job.status === "error") box.append(h("div", { class: "note err" }, job.error || "Ошибка"));
+}
+
+async function openBake(pre = {}) {
+  let opts;
+  try { [opts] = await Promise.all([api("/api/bake/options"), loadLoras()]); } catch (e) { return; }
+  if (!opts.models.length) { toast("Нет установленных моделей — сначала скачайте модель на вкладке «Модели»", "err"); return; }
+  if (!(S.loras || []).length) { toast("Нет LoRA — скачайте их с Civitai или добавьте свой файл", "err"); return; }
+  const B = { model: null, variant: null, part: null, sel: new Map(), name: "", nameTouched: false, plan: null };
+  const first = opts.models.find((m) => m.id === pre.model) || opts.models.find((m) => m.supported) || opts.models[0];
+  B.model = first.id;
+  B.variant = pre.variant && first.variants.find((v) => v.id === pre.variant) ? pre.variant : (first.installed_variant || (first.variants[0] || {}).id);
+  for (const l of pre.loras || []) B.sel.set(l.file, { strength: l.strength ?? 1, target: l.target || "both" });
+  const mSel = h("select", { class: "grow" }, opts.models.map((m) => h("option", { value: m.id }, m.name + (m.supported ? "" : " — вшивание недоступно"))));
+  mSel.value = B.model;
+  // варианты и части — переключатели, а не выпадающие списки: длинные названия переносятся, а не обрезаются
+  const vSel = h("div", { class: "bake-radios" });
+  const pSel = h("div", { class: "bake-radios" });
+  const pField = h("div", { class: "field" }, h("label", {}, "Какую часть модели менять"), pSel);
+  const radio = (group, value, checked, disabled, text, onpick) => h("label", { class: "check bake-radio" + (disabled ? " dim" : "") },
+    h("input", { type: "radio", name: group, value, checked, disabled, onchange: onpick }), h("span", {}, text));
+  const loraBox = h("div", { class: "bake-loras" });
+  const nameIn = h("input", { type: "text", class: "grow", maxlength: "120", oninput: () => { B.nameTouched = true; B.name = nameIn.value; replan(); } });
+  const info = h("div", { class: "bake-info" });
+  const mdl = () => opts.models.find((m) => m.id === B.model);
+  const varObj = () => (mdl().variants || []).find((v) => v.id === B.variant);
+  function fillVariants() {
+    const m = mdl(); vSel.innerHTML = "";
+    if (!m.variants.find((v) => v.id === B.variant)) B.variant = m.installed_variant || (m.variants[0] || {}).id;
+    for (const v of m.variants) vSel.append(radio("bkVar", v.id, v.id === B.variant, false, `${v.title}` + (v.precision ? ` · ${PREC_T[v.precision] || v.precision}` : ""),
+      () => { B.variant = v.id; fillParts(); replan(); }));
+    fillParts();
+  }
+  function fillParts() {
+    const v = varObj(); pSel.innerHTML = "";
+    const parts = (v && v.parts) || [];
+    if (!parts.find((p) => p.id === B.part && p.installed)) B.part = (parts.find((p) => p.installed) || parts[0] || {}).id;
+    for (const p of parts) pSel.append(radio("bkPart", p.id, p.id === B.part, !p.installed, p.title + ` (${fmtGB(p.size_gb)})` + (p.installed ? "" : " — не скачана"),
+      () => { B.part = p.id; replan(); }));
+    setVisible(pField, parts.length > 1);
+    renderLoraPick();
+  }
+  function renderLoraPick() {
+    const m = mdl(); loraBox.innerHTML = "";
+    const g = loraGroups(S.loras, m.id);
+    const row = (l, kind) => {
+      const st = B.sel.get(l.file);
+      const cb = h("input", { type: "checkbox", checked: !!st, onchange: () => { if (cb.checked) B.sel.set(l.file, { strength: 1, target: "both" }); else B.sel.delete(l.file); renderLoraPick(); replan(); } });
+      const r = h("div", { class: "bake-lora" + (st ? " on" : "") },
+        h("label", { class: "check nm" }, cb, h("span", {}, loraTitle(l))),
+        kind === "this" ? h("span", { class: "badge ok" }, "для этой модели") : kind === "other" ? h("span", { class: "badge warn" }, `для другой модели: ${l.for_model_name || l.for_model}`) : h("span", { class: "badge" }, "модель неизвестна"));
+      if (st) {
+        const num = h("input", { type: "number", min: "-2", max: "2", step: "0.05", value: st.strength });
+        const rng = h("input", { type: "range", min: "-2", max: "2", step: "0.05", value: st.strength });
+        const sync = (v) => { st.strength = Math.round(+v * 100) / 100; num.value = st.strength; rng.value = st.strength; replan(); };
+        num.oninput = () => sync(num.value); rng.oninput = () => sync(rng.value);
+        const sl = h("div", { class: "sl" }, h("span", { class: "muted small" }, "Сила"), rng, num);
+        if (m.lora_target) {
+          const t = h("select", { onchange: () => { st.target = t.value; replan(); } },
+            h("option", { value: "both" }, "в обе (high + low)"), h("option", { value: "high" }, "только high noise"), h("option", { value: "low" }, "только low noise"));
+          t.value = st.target || "both"; sl.append(t);
+        }
+        r.append(sl);
+      }
+      return r;
+    };
+    if (g.this.length) loraBox.append(h("div", { class: "bake-grp" }, `Для этой модели (${m.name})`), ...g.this.map((l) => row(l, "this")));
+    const rest = [...g.other, ...g.unknown];
+    if (rest.length) {
+      loraBox.append(h("div", { class: "bake-grp" }, "Для других моделей / неизвестно"),
+        h("div", { class: "note warn" }, "LoRA от другой модели обычно портит результат или не применяется вовсе. Вшивайте только LoRA, сделанные для выбранной модели."),
+        ...g.other.map((l) => row(l, "other")), ...g.unknown.map((l) => row(l, "unknown")));
+    }
+  }
+  const replan = debounce(async () => {
+    const m = mdl();
+    const body = { model_id: B.model, variant_id: B.variant, part_id: B.part, name: B.nameTouched ? B.name : "",
+      loras: [...B.sel.entries()].map(([file, v]) => ({ file, strength: v.strength, target: v.target })) };
+    info.innerHTML = "";
+    if (!m.supported) { info.append(h("div", { class: "note err" }, m.reason)); B.plan = null; updBtn(); return; }
+    if (!body.loras.length) { info.append(h("div", { class: "note" }, "Отметьте LoRA, которые нужно вшить.")); B.plan = null; updBtn(); return; }
+    let p;
+    try { p = await api("/api/bake/plan", body, { quiet: true }); } catch (e) { info.append(h("div", { class: "note err" }, e.message)); return; }
+    B.plan = p;
+    if (!B.nameTouched && p.default_name) { nameIn.value = p.default_name; }
+    if (p.blocked) info.append(h("div", { class: "note err" }, p.blocked));
+    for (const w of p.warnings || []) info.append(h("div", { class: "note warn" }, w));
+    for (const n of p.notes || []) info.append(h("div", { class: "note" }, n));
+    if (!p.blocked) {
+      const kv = h("div", { class: "kv" });
+      const add = (k, v) => kv.append(h("div", {}, k), h("div", {}, v));
+      add("Размер файла", `≈ ${fmtGB(p.size_gb)}` + ((p.slots || []).length > 1 ? " (high + low)" : ""));
+      add("Свободно на диске моделей", p.free_models_gb != null ? fmtGB(p.free_models_gb) : "—");
+      if (!p.same_disk) add("Свободно в папке результатов", p.free_output_gb != null ? fmtGB(p.free_output_gb) : "—");
+      add("Оперативная память", `${fmtGB(p.ram_gb)} (нужно ≥ ${fmtGB(p.need_ram_gb)})`);
+      add("Займёт по времени", `${fmtDur(p.est_seconds)} — ${p.est_note}`);
+      add("Куда", p.dest_dir);
+      add("Где появится", `«Создать» → «Модель»: ${p.model_name} · свои веса: ${nameIn.value}` + ((p.modes || []).length ? ` (режимы: ${(p.modes || []).map((x) => ({ t2v: "текст → видео", t2i: "текст → фото", i2v: "кадр → видео", depth: "управление", flf: "первый + последний кадр" }[x] || x)).join(", ")})` : ""));
+      info.append(kv);
+    }
+    updBtn();
+  }, 250);
+  let startBtn = null;
+  const updBtn = () => { if (startBtn) startBtn.disabled = !B.plan || !!B.plan.blocked; };
+  mSel.onchange = () => { B.model = mSel.value; B.variant = null; B.part = null; B.nameTouched = false; B.sel.clear(); fillVariants(); replan(); };
+  const body = h("div", { class: "bake-dlg" },
+    h("p", { class: "muted small" }, "LoRA будут навсегда вписаны в копию весов модели — получатся «свои веса», которые не нужно подключать при каждой генерации. Исходная модель не меняется."),
+    h("div", { class: "field" }, h("label", {}, "Модель"), h("div", { class: "row gap wrap" }, mSel)),
+    h("div", { class: "field" }, h("label", {}, "Вариант весов (установленные)"), vSel),
+    pField,
+    h("div", { class: "field" }, h("label", {}, "LoRA и сила"), loraBox),
+    h("div", { class: "field" }, h("label", {}, "Название"), h("div", { class: "row gap wrap" }, nameIn)),
+    info);
+  fillVariants();
+  replan();
+  $("#modal").classList.add("wide");
+  const p = modal("Вшить LoRA в модель", body, [
+    { text: "Отмена", value: false },
+    { text: "Создать", value: true, cls: "primary", onClick: async () => {
+      if (!B.plan || B.plan.blocked) return false;
+      try {
+        const r = await api("/api/bake/start", { model_id: B.model, variant_id: B.variant, part_id: B.part, name: nameIn.value,
+          loras: [...B.sel.entries()].map(([file, v]) => ({ file, strength: v.strength, target: v.target })) });
+        toast(r && r.queued ? `Вшивание поставлено в очередь: №${r.position}. Начнётся само после текущей работы.` : "Вшивание LoRA началось — прогресс в «Моделях» и на вкладке «Создать»", "ok");
+      } catch (e) { return false; }
+      return true;
+    } }]);
+  startBtn = $$("#modalFoot .btn").pop();
+  updBtn();
+  await p;
+  $("#modal").classList.remove("wide");
+}
+$("#bakeOpen").onclick = () => openBake({});
