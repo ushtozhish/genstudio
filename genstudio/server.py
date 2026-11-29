@@ -85,6 +85,9 @@ class App:
         from .describe import Describer
         self.describer = Describer(self.cfg, self.mm, self.hw)
         self.gen.describer = self.describer
+        from .enhance import Enhancer
+        self.enhancer = Enhancer(self.cfg, self.mm, self.describer, self.hw)
+        self.gen.enhancer = self.enhancer
         from .translator import Translator
         self.translator = Translator(lambda: self.cfg.models_dir, lambda: self.cfg.get("hf_token") or "")
         self.focus_cb: Callable[[], None] | None = None
@@ -1208,6 +1211,103 @@ def build_app(state: App) -> web.Application:
             except Exception:  # noqa: BLE001
                 pass
         return ok({"path": str(p)})
+
+    # ---------- «Улучшить промпт» ----------
+    def enhance_info(model_id: str, mode_id: str) -> dict:
+        from . import describe as D
+        vid = S.describer.variant()
+        style = S.enhancer.target(model_id, mode_id) if model_id else None
+        m = S.mm.model(D.MODEL_ID) or {}
+        rec = None
+        if vid in ("2b", "2b_free"):   # 2B путается на длинных промптах — советуем 4B (без цензуры)
+            want = "4b_free"
+            v = S.mm.variant(D.MODEL_ID, want) or {}
+            fids = list(v.get("files") or [])
+            items = {i["file_id"]: i for i in S.dl.status()["items"]}
+            rec = {"variant_id": want, "title": v.get("title", want),
+                   "need_gb": round(sum(S.mm.remaining_bytes(f) for f in fids) / GB, 1),
+                   "verdict": S.mm.verdict(m, v, S.hw()) if v else None,
+                   "downloading": any(f in items and items[f]["status"] in ("queued", "downloading", "paused")
+                                      for f in fids)}
+        return {"installed": bool(vid), "variant": vid,
+                "variant_title": (S.mm.variant(D.MODEL_ID, vid) or {}).get("title", "") if vid else "",
+                "download": None if vid else S.base_download_info(D.MODEL_ID), "recommend": rec,
+                "model_id": D.MODEL_ID, "style": style,
+                "estimate": S.enhancer.estimate(style, "x" * 120, False, vid) if style and vid else {}}
+
+    @r.get("/api/enhance/info")
+    async def enhance_info_h(request):
+        q = request.query
+        return ok(await asyncio.get_running_loop().run_in_executor(None, enhance_info, q.get("model_id", ""),
+                                                                  q.get("mode_id", "")))
+
+    def enhance_enqueue(req: dict, meta: dict):
+        req["_meta"] = meta
+        if S.gen.busy() or S.gen.queue:
+            item = S.gen.enqueue(req, meta)
+            if not S.gen.busy():
+                S.gen.kick()
+            return ok({"queued": True, "queue_id": item["id"], "position": len(S.gen.queue)})
+        try:
+            job = S.gen.start_describe(req)
+        except RuntimeError as e:
+            return err(str(e), 409)
+        return ok(job.as_dict())
+
+    @r.post("/api/enhance/start")
+    async def enhance_start(request):
+        """{idea, model_id, mode_id, image?: токен картинки из формы, use_image}"""
+        b = await body(request)
+        idea = str(b.get("idea") or "").strip()
+        if not idea:
+            return err("Напишите идею в поле промпта")
+        if not b.get("model_id"):
+            return err("Выберите модель генерации")
+        if not S.describer.variant():
+            return err("Нужна модель «Описание референса (Qwen3.5 VL)» — скачайте её")
+        image = Path(str(b.get("image") or "")).name
+        use_image = bool(b.get("use_image")) and bool(image) and (paths.inputs_dir() / image).exists()
+        style = S.enhancer.target(b["model_id"], b.get("mode_id"))
+        est = S.enhancer.estimate(style, idea, use_image)
+        req = {"kind": "enhance", "idea": idea[:4000], "model_id": b["model_id"], "mode_id": b.get("mode_id"),
+               "image": image if use_image else "", "use_image": use_image}
+        meta = {"kind": "enhance", "model_name": "Qwen3.5 VL", "mode_title": "Улучшить промпт · " + style["model_name"],
+                "prompt": idea[:200], "photo": True, "est_seconds": est.get("seconds"),
+                "image": image if use_image else ""}
+        return enhance_enqueue(req, meta)
+
+    @r.post("/api/enhance/again")
+    async def enhance_again(request):
+        """«Ещё вариант» (без instruction) или «Изменить словами» ({id, instruction})."""
+        b = await body(request)
+        res = S.enhancer.get(str(b.get("id") or ""))
+        if not res:
+            return err("Результат не найден — улучшите промпт заново")
+        if not S.describer.variant():
+            return err("Нужна модель «Описание референса (Qwen3.5 VL)» — скачайте её")
+        instr = str(b.get("instruction") or "").strip()
+        est = S.enhancer.estimate(res["style"], res["idea"], bool(res.get("use_image")))
+        req = {"kind": "enhance", "base_id": res["id"], "instruction": instr[:2000]}
+        meta = {"kind": "enhance", "model_name": "Qwen3.5 VL",
+                "mode_title": ("Правка промпта · " if instr else "Ещё вариант · ") + res["style"]["model_name"],
+                "prompt": (instr or res["idea"])[:200], "photo": True, "est_seconds": est.get("seconds"),
+                "image": res.get("image") if res.get("use_image") else ""}
+        return enhance_enqueue(req, meta)
+
+    @r.get("/api/enhance/result")
+    async def enhance_result(request):
+        res = S.enhancer.get(request.query.get("id", ""))
+        return ok(res) if res else err("Результат не найден", 404)
+
+    @r.post("/api/enhance/version")
+    async def enhance_version(request):
+        b = await body(request)
+        try:
+            res = S.enhancer.version_op(str(b.get("id") or ""), str(b.get("op") or ""), b.get("index"),
+                                        str(b.get("text") or ""))
+        except ValueError as e:
+            return err(str(e))
+        return ok(res)
 
     @r.get("/api/custom_models")
     async def custom_models(request):

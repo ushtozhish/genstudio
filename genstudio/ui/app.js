@@ -203,6 +203,8 @@ const S = {
   boot: null, hw: null, settings: null, installed: [], catalog: null, live: null, history: [], histShown: 60,
   loras: [], job: null, lastJobId: null, lastJobStatus: null, currentOutput: null,
 };
+// «Улучшить промпт» — состояние окна
+const ES = { isOpen: false, info: null, res: null, jobId: null, idea: "", useImage: true, editText: "", handled: null };
 // «Промпт с референса (JSON)» — состояние окна
 const DS = { isOpen: false, info: null, token: null, name: "", path: null, detail: "detailed", notes: "", sel: null,
   jobId: null, result: null, refs: null };
@@ -1015,8 +1017,8 @@ function renderJob(job) {
   prog.classList.toggle("indet", indet);
   bar.style.width = (job.percent || 0) + "%";
   const bakeJ = job.kind === "bake";
-  const descJ = ["describe", "describe_edit", "describe_gloss"].includes(job.kind);
-  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : job.kind === "describe_edit" ? "Правка описания: " : job.kind === "describe_gloss" ? "Перевод пунктов: " : descJ ? "Описание референса: " : "") + (job.phase || "");
+  const descJ = ["describe", "describe_edit", "describe_gloss", "enhance"].includes(job.kind);
+  $("#progPhase").textContent = (calib ? `Замер скорости ${job.calib_index}/${job.calib_total}: ` : bakeJ ? "Вшивание LoRA: " : job.kind === "describe_edit" ? "Правка описания: " : job.kind === "describe_gloss" ? "Перевод пунктов: " : job.kind === "enhance" ? "Улучшить промпт: " : descJ ? "Описание референса: " : "") + (job.phase || "");
   $("#progEta").textContent = active ? `прошло ${fmtClock(job.elapsed)}` + (job.eta !== null && job.eta !== undefined ? ` · осталось ${fmtDur(job.eta)}` : "") : "";
   const ge = $("#genError");
   if (job.status === "error" && job.error) { ge.textContent = job.error; setVisible(ge, true); } else if (active) setVisible(ge, false);
@@ -1033,8 +1035,8 @@ function renderJob(job) {
       }
       estimate();
     }
-    if (descJ && job.status === "done" && was && was !== "done" && !DS.isOpen) toast(job.kind === "describe_edit" ? "Правка описания готова — откройте её в «Задачах»" : "Описание референса готово — откройте его в «Задачах»", "ok");
-    if (descJ && job.status === "error" && was && was !== "error" && !DS.isOpen) toast("Описание референса не удалось: " + job.error, "err");
+    if (descJ && job.status === "done" && was && was !== "done" && !DS.isOpen && !ES.isOpen) toast(job.kind === "enhance" ? "Промпт улучшен — откройте его в «Задачах»" : job.kind === "describe_edit" ? "Правка описания готова — откройте её в «Задачах»" : "Описание референса готово — откройте его в «Задачах»", "ok");
+    if (descJ && job.status === "error" && was && was !== "error" && !DS.isOpen && !ES.isOpen) toast("Описание референса не удалось: " + job.error, "err");
     if (job.status === "error" && was && was !== "error" && calib) toast("Замер не удался: " + job.error, "err");
     if (job.status === "error" && was && was !== "error" && bakeJ) toast("Вшивание LoRA не удалось: " + job.error, "err");
   }
@@ -1042,6 +1044,7 @@ function renderJob(job) {
   if (calib && ci) ci.textContent = active ? `Идёт замер ${job.calib_index}/${job.calib_total}: ${job.phase}` : job.status === "done" ? "Замер завершён." : job.error || "";
   updateGenButton();
   if (DS.isOpen) describeLive(job);
+  if (ES.isOpen) enhanceLive(job);
 }
 
 // ---------- превью и лайтбокс ----------
@@ -2266,7 +2269,7 @@ function renderTasks(job, q) {
   const box = taskLiveBox();
   const active = job && !["done", "error", "stopped"].includes(job.status) && job.kind !== "calibrate";
   const showErr = job && job.status === "error" && job.kind !== "calibrate" && S.hiddenErrJob !== job.id;
-  const showDesc = job && ["describe", "describe_edit", "describe_gloss"].includes(job.kind) && job.status === "done" && S.hiddenDescJob !== job.id;
+  const showDesc = job && ["describe", "describe_edit", "describe_gloss", "enhance"].includes(job.kind) && job.status === "done" && S.hiddenDescJob !== job.id;
   const pct = active && job.percent != null ? Math.max(0, Math.min(100, Math.round(job.percent))) : null;
   // структура не изменилась — обновляем только цифры, чтобы кнопки не пересоздавались под курсором
   const sig = (active || showErr || showDesc ? `${job.id}:${job.status}:${pct == null}` : "-") + "|" + q.map((x) => [x.id, x.prompt, x.est_seconds].join("/")).join(",");
@@ -2281,7 +2284,19 @@ function renderTasks(job, q) {
   if (sig === S.taskSig && box.isConnected) return;
   S.taskSig = sig; S.taskRefs = null;
   box.innerHTML = "";
-  if (showDesc && !active) {
+  if (showDesc && !active && job.kind === "enhance") {
+    const res = (job.extra || {}).result || {};
+    const v = (res.versions || [])[res.current] || {};
+    const open = () => openEnhance({ jobId: job.id });
+    box.append(h("div", { class: "hcard task done-desc" },
+      h("div", { class: "hthumb tthumb enh-card", onclick: open }, h("div", { class: "twait" }, "Промпт готов"),
+        h("div", { class: "tph enh-snip" }, (v.prompt || "").slice(0, 160)), h("span", { class: "kind" }, "промпт")),
+      h("div", { class: "hmeta" }, h("div", { class: "pr", title: res.idea || "" }, "Улучшенный промпт — открыть"),
+        h("div", {}, ["Улучшить промпт", (res.style || {}).model_name, v.fixed ? "исправлен при проверке" : ""].filter(Boolean).join(" · "))),
+      h("div", { class: "hact" },
+        h("button", { class: "btn small primary", onclick: open }, "Открыть"),
+        h("button", { class: "btn small", onclick: () => { S.hiddenDescJob = job.id; renderTasks(S.job, S.live && S.live.queue); } }, "Скрыть"))));
+  } else if (showDesc && !active) {
     const res = (job.extra || {}).result || {};
     const img = (job.extra || {}).image;
     const th = h("div", { class: "hthumb", onclick: () => openDescribe({ jobId: job.id }) },
@@ -2304,7 +2319,7 @@ function renderTasks(job, q) {
       refs.ph = h("div", { class: "tph" }, job.phase || "Подготовка");
       refs.bar = h("div", { class: "bar", style: `width:${pct || 0}%` });
       th.append(refs.pct, refs.ph, h("div", { class: "progress" + (pct == null ? " indet" : "") }, refs.bar));
-      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : job.kind === "describe" ? "описание" : job.kind === "describe_edit" ? "правка" : job.kind === "describe_gloss" ? "перевод" : "идёт"));
+      th.append(h("span", { class: "kind run" }, job.kind === "bake" ? "вшивание" : job.kind === "describe" ? "описание" : job.kind === "describe_edit" ? "правка" : job.kind === "describe_gloss" ? "перевод" : job.kind === "enhance" ? "промпт" : "идёт"));
     } else {
       th.append(h("div", { class: "tph" }, "Ошибка"), h("span", { class: "kind errk" }, "ошибка"));
     }
@@ -2323,7 +2338,7 @@ function renderTasks(job, q) {
       h("div", { class: "hthumb tthumb" },
         h("div", { class: "twait" }, "В ожидании"),
         h("div", { class: "tph" }, `№${i + 1} в очереди` + (x.est_seconds ? ` · ${fmtDur(x.est_seconds)}` : "")),
-        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : x.kind === "describe" ? "описание" : x.kind === "describe_edit" ? "правка" : x.kind === "describe_gloss" ? "перевод" : "очередь")),
+        h("span", { class: "kind" }, x.kind === "bake" ? "вшивание" : x.kind === "describe" ? "описание" : x.kind === "describe_edit" ? "правка" : x.kind === "describe_gloss" ? "перевод" : x.kind === "enhance" ? "промпт" : "очередь")),
       h("div", { class: "hmeta" }, h("div", { class: "pr", title: x.prompt || "" }, x.prompt || "(без промпта)"),
         h("div", {}, taskWhat(x))),
       h("div", { class: "hact" },
@@ -2917,4 +2932,171 @@ function dsRenderResult() {
     h("button", { class: "btn", onclick: () => copyText(dsText(), "описание (JSON)") }, "Копировать"),
     h("button", { class: "btn", onclick: async () => { try { const s2 = await api("/api/describe/save", { text: dsText(), name: DS.name || "reference", open: true }); toast("Сохранено: " + s2.path, "ok"); } catch (e) { /* */ } } }, "Сохранить .json"),
     h("button", { class: "btn", disabled: dsBusy() || undefined, onclick: dsStart }, "Ещё раз (с фото)")));
+}
+
+
+// ====================== «Улучшить промпт» ======================
+// Идея из поля промпта → английский промпт под выбранную модель (2 прохода: написать и проверить), версии.
+function enhImageToken() {
+  const mode = curMode(); if (!mode) return null;
+  for (const [role, tok] of Object.entries(F.files || {})) {
+    if (!tok || !/image/.test(role)) continue;
+    if ((F.filesMeta[tok] || {}).kind === "video") continue;
+    if (modeInputs(mode).some((i) => i.alts.includes(role)) || (mode.reference && (mode.reference.roles || []).includes(role))) return tok;
+  }
+  return null;
+}
+function enhCur() { const r = ES.res; return r && r.versions && r.versions.length ? r.versions[r.current] : null; }
+function enhBusy() { return !!(S.job && S.job.kind === "enhance" && !["done", "error", "stopped"].includes(S.job.status)); }
+async function openEnhance(opts = {}) {
+  ES.res = null; ES.jobId = null; ES.editText = ""; ES.handled = null; ES.err = "";
+  ES.idea = $("#prompt").value.trim();
+  if (opts.jobId) {
+    try { ES.res = await api("/api/enhance/result?id=" + encodeURIComponent(opts.jobId), undefined, { quiet: true }); } catch (e) { ES.res = null; }
+    if (ES.res) ES.idea = ES.res.idea;
+    ES.jobId = opts.jobId;
+  } else if (S.job && S.job.kind === "enhance" && !["done", "error", "stopped"].includes(S.job.status)) ES.jobId = S.job.id;
+  const mid = ES.res ? ES.res.model_id : F.model, mode = ES.res ? ES.res.mode_id : F.mode;
+  try { ES.info = await api(`/api/enhance/info?model_id=${encodeURIComponent(mid || "")}&mode_id=${encodeURIComponent(mode || "")}`); } catch (e) { return; }
+  ES.root = h("div", { class: "desc-dlg enh-dlg" });
+  enhRender();
+  ES.isOpen = true;
+  $("#modal").classList.add("wide");
+  const p = modal("Улучшить промпт", ES.root, []);
+  enhanceLive(S.job);
+  await p;
+  ES.isOpen = false;
+  $("#modal").classList.remove("wide");
+}
+$("#enhOpen").onclick = () => openEnhance({});
+
+function enhRender() {
+  const info = ES.info, body = ES.root; body.innerHTML = "";
+  const st = info.style;
+  if (!info.installed) {
+    const d = info.download || {};
+    body.append(h("div", { class: "note warn" },
+      h("div", {}, h("b", {}, "Нужна модель «Описание референса (Qwen3.5 VL)»"), " — она же пишет и проверяет промпты. Скачивается один раз."),
+      h("div", { class: "row gap wrap mt" }, h("button", { class: "btn primary", onclick: async () => {
+        try { await api("/api/models/download_base", { model_id: info.model_id }); toast("Модель скачивается — прогресс в «Моделях»", "ok"); } catch (e) { /* */ }
+      } }, `Скачать модель (${fmtGB(d.need_gb)})`))));
+  } else if (info.recommend) {
+    const r = info.recommend;
+    body.append(h("div", { class: "note warn" },
+      h("div", {}, "2B путается на длинных промптах — для «Улучшить промпт» лучше 4B" + (r.verdict && r.verdict.level !== "ok" ? ` (на этом компьютере: ${r.verdict.text.toLowerCase()})` : "") + "."),
+      h("div", { class: "row gap wrap mt" }, r.downloading ? h("span", { class: "badge" }, "4B скачивается…")
+        : h("button", { class: "btn small", onclick: async () => {
+          try { await api("/api/models/download", { model_id: info.model_id, variant_id: r.variant_id }); toast("4B скачивается — после загрузки будет использоваться она", "ok"); } catch (e) { /* */ }
+        } }, `Скачать 4B (${fmtGB(r.need_gb)})`))));
+  }
+  if (!st) { body.append(h("div", { class: "note warn" }, "Сначала выберите модель генерации на вкладке «Создать».")); return; }
+  body.append(h("div", { class: "muted small" }, `Для модели: ${st.model_name} · стиль: ${st.title}` + (st.negative ? " · с негативным промптом" : "")));
+  const ta = h("textarea", { rows: 3, placeholder: "Короткая идея по-русски или по-английски, например: «девушка в красном платье на крыше вечером, ветер»" });
+  ta.value = ES.idea;
+  ta.addEventListener("input", () => { ES.idea = ta.value; });
+  body.append(h("div", { class: "field" }, h("label", {}, "Идея"), ta));
+  const img = !ES.res ? enhImageToken() : null;
+  if (img) body.append(h("label", { class: "check" }, h("input", { type: "checkbox", checked: ES.useImage || undefined, onchange: (e) => { ES.useImage = e.target.checked; } }),
+    h("img", { class: "enh-thumb", src: "/api/input/" + encodeURIComponent(img), alt: "" }), "Учесть картинку из режима"));
+  const est = info.estimate || {};
+  body.append(h("div", { class: "row gap wrap desc-run" },
+    h("button", { class: "btn primary ds-apply", id: "enhStart", disabled: (!info.installed || enhBusy()) || undefined, onclick: enhStart }, ES.res ? "Улучшить заново" : "Улучшить"),
+    h("span", { class: "muted small" }, est.seconds ? `≈ ${fmtDur(est.seconds, false)} (написать + проверить)` : "")));
+  ES.live = h("div", { class: "desc-live hidden" });
+  ES.out = h("div", { class: "desc-out" });
+  body.append(ES.live, ES.out);
+  enhRenderResult();
+}
+async function enhStart() {
+  if (!ES.idea.trim()) { toast("Напишите идею", "err"); return; }
+  const img = enhImageToken();
+  let r;
+  try { r = await api("/api/enhance/start", { idea: ES.idea, model_id: F.model, mode_id: F.mode, image: img || "", use_image: !!(img && ES.useImage) }); } catch (e) { return; }
+  ES.res = null;
+  if (r && r.queued) { toast(`В очереди: №${r.position}. Начнётся само после текущей работы.`, "ok"); ES.jobId = "queued"; }
+  else if (r) ES.jobId = r.id;
+  enhRender(); enhanceLive(S.job);
+}
+async function enhAgain(instruction) {
+  let r;
+  try { r = await api("/api/enhance/again", { id: ES.res.id, instruction: instruction || "" }); } catch (e) { return; }
+  if (r && r.queued) { toast(`В очереди: №${r.position}.`, "ok"); ES.jobId = "queued"; } else if (r) ES.jobId = r.id;
+  enhRender(); enhanceLive(S.job);
+}
+async function enhVersion(op, extra = {}, render = true) {
+  try { ES.res = await api("/api/enhance/version", { id: ES.res.id, op, ...extra }); } catch (e) { return; }
+  if (render) enhRender();
+}
+function enhanceLive(job) {
+  if (!ES.isOpen || !ES.live) return;
+  if (job && job.kind === "enhance" && ES.jobId === "queued" && job.status !== "done") ES.jobId = job.id;
+  const mine = job && job.kind === "enhance" && job.id === ES.jobId;
+  if (!mine) { setVisible(ES.live, false); return; }
+  const live = ES.live;
+  if (!["done", "error", "stopped"].includes(job.status)) {
+    setVisible(live, true);
+    const pct = job.percent != null ? Math.round(job.percent) : null;
+    if (!live.firstChild) live.append(h("div", { class: "row between wrap gap" }, h("span", { class: "dph" }), h("button", { class: "btn small", onclick: () => api("/api/stop", {}) }, "Остановить")),
+      h("div", { class: "progress" }, h("div", { class: "bar" })), h("pre", { class: "json-out stream" }));
+    live.querySelector(".dph").textContent = (job.phase || "Подготовка…") + ` · прошло ${fmtClock(job.elapsed)}` + (job.eta != null ? ` · осталось ${fmtDur(job.eta)}` : "");
+    live.querySelector(".progress").classList.toggle("indet", pct == null);
+    live.querySelector(".bar").style.width = (pct || 0) + "%";
+    const pre = live.querySelector("pre"); const part = (job.extra || {}).partial || "";
+    pre.textContent = part; setVisible(pre, !!part); pre.scrollTop = pre.scrollHeight;
+    $$(".enh-dlg .ds-apply").forEach((b) => { b.disabled = true; });
+    return;
+  }
+  setVisible(live, false); live.innerHTML = "";
+  if (ES.handled === job.id + job.status) return;
+  ES.handled = job.id + job.status;
+  if (job.status === "done" && (job.extra || {}).result) { ES.res = job.extra.result; ES.editText = ""; enhRender(); }
+  else if (job.status === "error") { ES.out.prepend(h("div", { class: "note err" }, job.error || "Не удалось")); $$(".enh-dlg .ds-apply").forEach((b) => { b.disabled = false; }); }
+  else $$(".enh-dlg .ds-apply").forEach((b) => { b.disabled = false; });
+}
+function enhRenderResult() {
+  const out = ES.out; out.innerHTML = "";
+  const r = ES.res, v = enhCur(); if (!r || !v) return;
+  const vs = r.versions;
+  out.append(h("div", { class: "row gap wrap desc-vers" },
+    h("button", { class: "btn small", disabled: r.current <= 0 || undefined, onclick: () => enhVersion("undo") }, "↶ Отменить"),
+    h("button", { class: "btn small", disabled: r.current >= vs.length - 1 || undefined, onclick: () => enhVersion("redo") }, "↷ Вернуть"),
+    h("span", { class: "muted small" }, "Версия:"),
+    h("select", { "aria-label": "Версия", onchange: (e) => enhVersion("goto", { index: +e.target.value }) },
+      vs.map((x, i) => h("option", { value: i, selected: i === r.current || undefined }, `v${x.n} · ${x.label}`)))));
+  const ta = h("textarea", { class: "json-out enh-text", spellcheck: "false" });
+  ta.value = v.prompt;
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 4, 700) + "px"; };
+  ta.addEventListener("input", grow);
+  // ручная правка — новая версия «вручную» без перерисовки (чтобы не «съесть» нажатие кнопки под полем)
+  ta.addEventListener("blur", () => { const t = ta.value.trim(); if (t && t !== (enhCur() || {}).prompt) enhVersion("manual", { text: t }, false); });
+  setTimeout(grow, 0);
+  out.append(h("div", { class: "lblrow" }, h("label", {}, "Промпт (английский) — можно править"),
+    h("span", { class: "muted small" }, `${(v.prompt.match(/\S+/g) || []).length} слов · ${r.style.model_name}`)), ta);
+  // --- что проверено
+  const list = h("ul", { class: "enh-checks" });
+  if (v.check_parsed === false) list.append(h("li", { class: "warn" }, "Проверка моделью не удалась — показан черновик без исправлений"));
+  else if (v.fixed) list.append(h("li", { class: "warn" }, "Проверка нашла недочёты и исправила промпт:"));
+  for (const i of v.issues || []) list.append(h("li", { class: "warn sub" }, i));
+  if (v.check_parsed !== false && v.label !== "вручную") list.append(h("li", { class: "ok" }, ((v.issues || []).length ? "Рецензент проверил: " : "Рецензент: замечаний нет. Проверено: ") + (r.checks || []).join(", ")));
+  for (const c of v.local || []) list.append(h("li", { class: c.ok ? "ok" : "warn" }, c.title));
+  out.append(h("div", { class: "field" }, h("label", {}, "Что проверено"), list));
+  // --- негатив
+  if (v.negative) out.append(h("div", { class: "field" }, h("label", {}, "Предложение для негативного промпта"),
+    h("div", { class: "enh-neg" }, h("code", {}, v.negative),
+      h("button", { class: "btn small", onclick: () => { const el = $("#negative"); el.value = v.negative; F.negative = v.negative; el.dispatchEvent(new Event("input")); $("#negWrap").open = true; saveUi(); toast("Негативный промпт заменён", "ok"); } }, "В негатив"))));
+  // --- правка словами
+  const ed = h("textarea", { rows: 2, placeholder: "Изменить словами: «сделай ночь и дождь», «крупнее план», «добавь контровой свет»" });
+  ed.value = ES.editText || "";
+  ed.addEventListener("input", () => { ES.editText = ed.value; });
+  ed.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (ES.editText.trim()) enhAgain(ES.editText); } });
+  out.append(h("div", { class: "field desc-edit" }, h("label", {}, "Изменить словами"), ed,
+    h("div", { class: "row gap wrap desc-run" },
+      h("button", { class: "btn primary ds-apply", disabled: (!ES.info.installed || enhBusy()) || undefined, onclick: () => { if (ES.editText.trim()) enhAgain(ES.editText); else toast("Напишите, что изменить", "err"); }, title: "Ctrl+Enter" }, "Применить"))));
+  const setPrompt = (t) => { const el = $("#prompt"); el.value = t; F.prompt = t; el.dispatchEvent(new Event("input")); saveUi(); };
+  const txt = () => ta.value.trim() || v.prompt;
+  out.append(h("div", { class: "row gap wrap desc-acts" },
+    h("button", { class: "btn primary", onclick: () => { setPrompt(txt()); closeModal(true); switchTab("create"); toast("Промпт заменён", "ok"); } }, "Заменить промпт"),
+    h("button", { class: "btn", onclick: () => { const c = $("#prompt").value.trim(); setPrompt(c ? c + "\n\n" + txt() : txt()); closeModal(true); switchTab("create"); toast("Добавлено к промпту", "ok"); } }, "Добавить к промпту"),
+    h("button", { class: "btn", onclick: () => copyText(txt(), "промпт") }, "Копировать"),
+    h("button", { class: "btn ds-apply", disabled: enhBusy() || undefined, onclick: () => enhAgain("") }, "Ещё вариант")));
 }

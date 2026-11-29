@@ -691,6 +691,25 @@ PROMPT_LANG = {
     "wan22_ti2v_5b": ("en_better", "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."),
     "wan22_14b": ("en_better", "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."),
 }
+# Как писать промпт для модели («Улучшить промпт», genstudio/enhance.py): семейство стиля и лимит длины.
+PROMPT_STYLE = {
+    "wan22_ti2v_5b": {"family": "video", "max_words": 120}, "wan22_14b": {"family": "video", "max_words": 120},
+    "ltx23": {"family": "video", "max_words": 160}, "ltx25": {"family": "video", "max_words": 160},
+    "hunyuan15": {"family": "video", "max_words": 120}, "minimax_h3": {"family": "video", "max_words": 120},
+    "anima": {"family": "anima_tags", "max_words": 90}, "anima_turbo": {"family": "anima_tags", "max_words": 90},
+    "sdxl": {"family": "sdxl_tags", "max_words": 60},
+    "ideogram4": {"family": "ideogram", "max_words": 200},
+    "z_image_turbo": {"family": "photo_nl", "max_words": 200, "no_negative": True},
+    "flux2_klein_4b": {"family": "photo_nl", "max_words": 200, "no_negative": True},
+    "flux2_klein_9b": {"family": "photo_nl", "max_words": 200, "no_negative": True},
+    "flux1_dev": {"family": "photo_nl", "max_words": 200, "no_negative": True},
+    "flux2_dev": {"family": "photo_nl", "max_words": 200, "no_negative": True},
+    "krea2_turbo": {"family": "photo_nl", "max_words": 200, "no_negative": True},
+}
+for _m in models:
+    if _m.get("kind") in ("image", "video"):
+        _m["prompt_style"] = dict(PROMPT_STYLE.get(_m["id"], {"family": "video" if _m["kind"] == "video" else "photo_nl",
+                                                              "max_words": 120 if _m["kind"] == "video" else 200}))
 for _m in models:
     _lang, _note = PROMPT_LANG.get(_m["id"], ("multi", "Понимает русский, но на английском результат обычно точнее."))
     _m["prompt_lang"] = _lang

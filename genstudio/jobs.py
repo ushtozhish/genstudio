@@ -19,7 +19,7 @@ from .models import ModelManager
 
 log = logging.getLogger("genstudio.jobs")
 
-DESCRIBE_KINDS = ("describe", "describe_edit", "describe_gloss")
+DESCRIBE_KINDS = ("describe", "describe_edit", "describe_gloss", "enhance")
 VIDEO_EXT = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".gif"}
 
 
@@ -96,6 +96,7 @@ class Generator:
         self.queue: list[dict] = list(cfg.get("gen_queue") or [])
         self.baker = None   # bake.Baker — задаёт App
         self.describer = None   # describe.Describer — задаёт App
+        self.enhancer = None    # enhance.Enhancer — задаёт App
         self._qseq = max([int(q.get("id", 0)) for q in self.queue] or [0])
 
     # ---------- калибровка по машине ----------
@@ -225,10 +226,12 @@ class Generator:
         if self.describer is None:
             raise RuntimeError("Описание референса недоступно")
         kind = req.get("kind") if req.get("kind") in DESCRIBE_KINDS else "describe"
+        fn = {"describe_edit": self.describer.run_edit, "describe_gloss": self.describer.run_gloss,
+              "enhance": getattr(self.enhancer, "run", None)}.get(kind, self.describer.run)
+        if fn is None:
+            raise RuntimeError("«Улучшить промпт» недоступно")
         self.job = JobState({**req, "params": {}}, kind=kind)
         self.job.phase = "Подготовка…"
-        fn = {"describe_edit": self.describer.run_edit, "describe_gloss": self.describer.run_gloss}.get(kind,
-                                                                                                    self.describer.run)
         self.task = asyncio.create_task(self._run_worker(self.job, fn, "описание референса"))
         self.on_change()
         return self.job
@@ -611,7 +614,7 @@ class Generator:
                 if j.kind in DESCRIBE_KINDS:
                     j.extra["partial"] = str(d.get("text") or "")[-6000:]
                     if j.status in ("loading", "queued"):
-                        j.status, j.phase = "sampling", ("Модель правит описание…" if j.kind == "describe_edit" else "Перевожу пункты…" if j.kind == "describe_gloss"
+                        j.status, j.phase = "sampling", (j.extra.get("verb") or "Модель правит описание…" if j.kind in ("describe_edit", "enhance") else "Перевожу пункты…" if j.kind == "describe_gloss"
                                                          else "Модель смотрит на картинку и пишет…")
                     if now - (j.extra.get("_t_push") or 0) < 0.4:
                         continue
@@ -627,7 +630,7 @@ class Generator:
                 j.t_last = now
                 j.step = val
                 j.status = "sampling"
-                j.phase = ({"describe_edit": "Правлю описание…", "describe_gloss": "Перевожу на русский…"}.get(j.kind, "Пишу описание…")) + f" {val} токенов" + (f" (попытка {j.extra.get('attempt')})"
+                j.phase = (j.extra.get("verb") or {"describe_edit": "Правлю описание…", "describe_gloss": "Перевожу на русский…"}.get(j.kind, "Пишу описание…")) + f" {val} токенов" + (f" (попытка {j.extra.get('attempt')})"
                                                             if (j.extra.get("attempt") or 1) > 1 else "")
                 expect = int(j.extra.get("expect_tokens") or max(64, int((j.steps or 1500) * 0.7)))
                 if val > 4 and j.t_first and now > j.t_first:

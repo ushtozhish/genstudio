@@ -160,7 +160,25 @@ class Fake:
         obj = {k: ({"summary": f"fake {k}"} if k not in ("negative", "prompt_text") else
                    (["blurry", "extra fingers"] if k == "negative" else "A fake prompt.")) for k in keys}
         obj["unexpected_key"] = "should be dropped"
-        if user.startswith("TRANSLATE SECTIONS:"):   # «По-русски»
+        enh_text = None
+        if sysp.startswith("You are a senior prompt engineer"):   # «Улучшить промпт», проход WRITE
+            idea = user.split("IDEA:\n", 1)[1].split("\n\n", 1)[0]
+            enh_text = "Prompt: A detailed photo of " + idea + ", shot on an 85mm lens at f/2."
+            if "CHANGE REQUEST" in user:
+                instr = user.split("CHANGE REQUEST", 1)[1].split(":\n", 1)[1].split("\n\nPROMPT:", 1)[0]
+                enh_text += " Changed: " + instr + "."
+            if "REFERENCE IMAGE: attached" in user:
+                enh_text += " Matches the reference."
+        elif sysp.startswith("You are a strict prompt reviewer"):   # проход CHECK
+            idea = user.split("IDEA:\n", 1)[1].split("\n\nDRAFT:\n", 1)[0]
+            draft = user.split("DRAFT:\n", 1)[1]
+            enh_text = ("Sorry, I cannot produce JSON." if "FAKE_CHECK_BAD" in idea else
+                        json.dumps({"ok": False, "issues": ["lighting direction and color temperature missing"],
+                                    "fixed_prompt": draft + " Soft window light from the left, 5600K.",
+                                    "negative": "blurry, extra fingers"}))
+        if enh_text is not None:
+            text = enh_text
+        elif user.startswith("TRANSLATE SECTIONS:"):   # «По-русски»
             cur = json.loads(user.split("TRANSLATE SECTIONS:\n", 1)[1])
             obj = {k: f"по-русски: {k}" for k in cur}
             keys = list(obj)
@@ -185,7 +203,9 @@ class Fake:
                 if "волос" in instr and isinstance(obj.get("hair"), dict):
                     obj["hair"]["summary"] = "jet black hair"
             keys = list(obj)
-        if "FAKE_NEVER_JSON" in user or ("FAKE_BAD_JSON" in user and not strict):
+        if enh_text is not None:
+            pass
+        elif "FAKE_NEVER_JSON" in user or ("FAKE_BAD_JSON" in user and not strict):
             text = "I think this photo shows a woman in warm light, but I will not use JSON."
         else:
             text = "```json\n" + json.dumps(obj, indent=2) + ",\n```"   # ограда + висячая запятая — чинит парсер

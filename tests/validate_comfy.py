@@ -326,6 +326,24 @@ for v in _dm["variants"]:   # «Правка словами»: только те
     kinds = [n["class_type"] for n in p.values()]
     results.append((f"describe_edit/{v['id']} -> " + ",".join(kinds),
                     ok and "LoadImage" not in kinds and p[out_node]["class_type"] == "PreviewAny", str(err)[:800]))
+# «Улучшить промпт»: WRITE (текст / с картинкой) и CHECK для каждого семейства стиля
+from genstudio import enhance as EN  # noqa: E402
+for _mid in ("z_image_turbo", "anima", "sdxl", "wan22_ti2v_5b", "ideogram4"):
+    _m = next(m for m in cat["models"] if m["id"] == _mid)
+    _st = EN.style_for(_m, wf.list_modes(_mid)[0])
+    for _img in (False, True):
+        p, out_node = wf.build_describe({"variant": "4b_free", "text_only": not _img,
+                                         "system_prompt": EN.write_system_prompt(_st),
+                                         "prompt": EN.write_user_prompt("девушка на крыше", with_image=_img),
+                                         "max_length": 500, "seed": 2, "temperature": 0.7},
+                                        {"image": "start.png"} if _img else {}, installed)
+        ok, err = validate(p)
+        results.append((f"enhance/write/{_st['family']}/{'image' if _img else 'text'}", ok, str(err)[:800]))
+    p, out_node = wf.build_describe({"variant": "4b_free", "text_only": True, "system_prompt": EN.check_system_prompt(_st),
+                                     "prompt": EN.check_user_prompt("x", "y"), "max_length": 600, "seed": 3,
+                                     "temperature": 0.2}, {}, installed)
+    ok, err = validate(p)
+    results.append((f"enhance/check/{_st['family']}", ok, str(err)[:800]))
 p, _o = wf.build_describe({"variant": "2b", "temperature": 0, "te_device": "cpu"}, {"image": "start.png"}, installed)
 ok, err = validate(p)
 results.append(("describe greedy (sampling off) + te cpu", ok, str(err)[:800]))

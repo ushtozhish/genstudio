@@ -124,3 +124,15 @@ build_preprocess(kind, files, params, installed_files) -> dict   # граф «т
 - API: `POST /api/describe/edit {id, instruction, section?}`, `POST /api/describe/gloss {id}`, `POST /api/describe/add {id, sections}`,
   `POST /api/describe/version {id, op: undo|redo|goto|keep|discard|manual|check|manual_section|check_section|remove, index?, text?, key?}`
   (`check*` всегда 200 с `{error}`). Граф правки/перевода — `build_describe(..., text_only=True)`: CLIPLoader → TextGenerateV2 (без картинки) → PreviewAny.
+
+## «Улучшить промпт» (дополнение)
+- `genstudio/enhance.py`: идея из поля промпта → английский промпт под выбранную модель. Стиль — `catalog.models[].prompt_style`
+  {family: photo_nl | ideogram | anima_tags | sdxl_tags | video, max_words, no_negative}; негатив — если у режима есть вход negative.
+  Системный промпт «промпт-инженера» с правилами порядка (объект → действие → одежда → место → свет → камера → композиция → цвет → фактура),
+  без цензуры и смягчений, + 2–3 примера своего семейства. Два прохода той же Qwen3.5 VL (TextGenerateV2, только текст; картинка
+  режима — по галочке «Учесть картинку»): WRITE → CHECK (JSON {ok, issues, fixed_prompt, negative}; при сбое разбора — черновик) +
+  локальные проверки (длина, лишний текст, английский). Job kind `enhance` в общей очереди. Версии (правка словами, «Ещё вариант»,
+  ручная правка) с «Отменить»/«Вернуть», хранятся в `<appdata>/enhance_results.json`.
+- API: `GET /api/enhance/info?model_id&mode_id` (установлена ли модель, совет 4B при 2B, стиль, прогноз), `POST /api/enhance/start
+  {idea, model_id, mode_id, image?, use_image}`, `POST /api/enhance/again {id, instruction?}`, `GET /api/enhance/result?id=`,
+  `POST /api/enhance/version {id, op: undo|redo|goto|manual, index?, text?}`.

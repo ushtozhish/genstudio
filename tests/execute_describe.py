@@ -160,6 +160,22 @@ if ok:
                     ok2 and ex2.success and isinstance(txt2, str) and not SEEN,
                     "" if ok2 and ex2.success else str(rest2 or ex2.status_messages)[-1200:]))
 
+# «Улучшить промпт»: системный промпт инженера (с примерами) → текст в истории; clean_prompt не падает на мусоре
+if ok:
+    from genstudio import enhance as EN
+    _st = EN.style_for({"id": "z_image", "name": "Z-Image", "kind": "image", "prompt_style": {"family": "photo_nl",
+                                                                                            "max_words": 200}},
+                       {"inputs": ["prompt", "negative"]})
+    p3, out3 = wf.build_describe({"variant": "2b_free", "text_only": True, "system_prompt": EN.write_system_prompt(_st),
+                                  "prompt": EN.write_user_prompt("девушка на крыше"), "max_length": 10, "seed": 5,
+                                  "temperature": 0.7}, {}, installed)
+    ex3 = execution.PromptExecutor(_S(), cache_type=False, cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
+    ex3.execute(p3, "enhance_1", {}, [out3])
+    t3 = D.text_from_history({"outputs": (getattr(ex3, "history_result", None) or {}).get("outputs") or {}}, out3)
+    chk = EN.parse_check(t3 or "", "draft")
+    results.append(("улучшить промпт: WRITE → текст в истории, разбор проверки устойчив", ex3.success and
+                    isinstance(t3, str) and chk["prompt"] == "draft", "" if ex3.success else str(ex3.status_messages)[-800:]))
+
 nok = 0
 for label, good, msg in results:
     print(("OK   " if good else "FAIL ") + label + ("" if good or not msg else "\n     " + msg))

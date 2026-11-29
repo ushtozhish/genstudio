@@ -835,6 +835,10 @@
     "rtx_spark_720p_1s": "≈ 20–40 с",
     "anchor": "Spark, 1280×704, 121 кадр, 20 шагов ≈ 650 с (оценка)"
    },
+   "prompt_style": {
+    "family": "video",
+    "max_words": 120
+   },
    "prompt_lang": "en_better",
    "prompt_lang_note": "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."
   },
@@ -996,6 +1000,10 @@
    "perf": {
     "rtx_spark_720p_1s": "≈ 2–3 мин; с LightX2V ≈ 15–35 с",
     "anchor": "Spark, FP16, 640×640, 81 кадр, 20 шагов ≈ 370 с"
+   },
+   "prompt_style": {
+    "family": "video",
+    "max_words": 120
    },
    "prompt_lang": "en_better",
    "prompt_lang_note": "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."
@@ -1211,6 +1219,10 @@
     "rtx_spark_720p_1s": "≈ 15–40 с (со звуком)",
     "anchor": "Spark, 1280×720, 5 с, 8+3 шага ≈ 120 с (оценка)"
    },
+   "prompt_style": {
+    "family": "video",
+    "max_words": 160
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -1350,6 +1362,10 @@
    "perf": {
     "rtx_spark_720p_1s": "≈ 15–40 с (со звуком)",
     "anchor": "Spark, 1280×720, 5 с ≈ 100 с (оценка)"
+   },
+   "prompt_style": {
+    "family": "video",
+    "max_words": 160
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -1496,6 +1512,10 @@
     "rtx_spark_720p_1s": "≈ 45–90 с",
     "rtx_spark_480p_1s": "≈ 15–30 с (distilled)",
     "anchor": "Spark, 1280×720, 25 кадров, 20 шагов ≈ 70 с (оценка)"
+   },
+   "prompt_style": {
+    "family": "video",
+    "max_words": 120
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -1644,6 +1664,10 @@
    "perf": {
     "rtx_spark_480p_5s": "≈ 360 с",
     "rtx_spark_480p_1s": "≈ 70 с"
+   },
+   "prompt_style": {
+    "family": "video",
+    "max_words": 120
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -1856,6 +1880,11 @@
    "perf": {
     "rtx_spark_1024": "≈ 6–10 с (8 шагов)"
    },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200,
+    "no_negative": true
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -1996,6 +2025,10 @@
    "perf": {
     "rtx_spark_1024": "≈ 45–60 с (25 шагов, CFG 4)"
    },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2135,6 +2168,10 @@
    "perf": {
     "rtx_spark_1024": "≈ 15–25 с (30 шагов, CFG 4)"
    },
+   "prompt_style": {
+    "family": "anima_tags",
+    "max_words": 90
+   },
    "prompt_lang": "en_better",
    "prompt_lang_note": "Anima: теги Danbooru через запятую (строчными, без «_») и/или 2+ предложения по-английски; в начало можно «masterpiece, best quality, score_7, safe,», художника — через @."
   },
@@ -2226,6 +2263,10 @@
    ],
    "perf": {
     "rtx_spark_1024": "≈ 3–5 с (8 шагов)"
+   },
+   "prompt_style": {
+    "family": "anima_tags",
+    "max_words": 90
    },
    "prompt_lang": "en_better",
    "prompt_lang_note": "Anima: теги Danbooru через запятую (строчными, без «_») и/или 2+ предложения по-английски; художника — через @."
@@ -2374,6 +2415,11 @@
    "perf": {
     "rtx_spark_1024": "≈ 12–17 с (8 шагов)"
    },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200,
+    "no_negative": true
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2513,6 +2559,11 @@
    "perf": {
     "rtx_spark_1024": "≈ 45 с (NVFP4) – 2,3 мин (BF16), 28 шагов"
    },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200,
+    "no_negative": true
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2647,6 +2698,11 @@
    "perf": {
     "rtx_spark_1024": "≈ 2–4 с (4 шага)"
    },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200,
+    "no_negative": true
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2732,6 +2788,11 @@
    ],
    "perf": {
     "rtx_spark_1024": "≈ 3–5 с (4 шага)"
+   },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200,
+    "no_negative": true
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -2908,6 +2969,11 @@
    ],
    "perf": {
     "rtx_spark_1024": "≈ 3 с (NVFP4) – 33 с (FP16), 20 шагов"
+   },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200,
+    "no_negative": true
    },
    "prompt_lang": "en_only",
    "prompt_lang_note": "FLUX.1 (T5) почти не понимает русский — переведите промпт."
@@ -3091,6 +3157,10 @@
    "perf": {
     "rtx_spark_1024": "≈ 55–60 с (50 шагов)"
    },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -3227,6 +3297,10 @@
    "perf": {
     "rtx_spark_1024": "≈ 20–40 с"
    },
+   "prompt_style": {
+    "family": "ideogram",
+    "max_words": 200
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -3261,6 +3335,10 @@
    ],
    "perf": {
     "rtx_spark_1024": "≈ 2–5 мин (только квантованная)"
+   },
+   "prompt_style": {
+    "family": "photo_nl",
+    "max_words": 200
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -3351,6 +3429,10 @@
    ],
    "perf": {
     "rtx_spark_1024": "≈ 11 с (30 шагов)"
+   },
+   "prompt_style": {
+    "family": "sdxl_tags",
+    "max_words": 60
    },
    "prompt_lang": "en_only",
    "prompt_lang_note": "SDXL (CLIP) понимает только английский — переведите промпт."

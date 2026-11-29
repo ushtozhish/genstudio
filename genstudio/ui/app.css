@@ -501,3 +501,14 @@ textarea.dsrow-code { min-height: 80px; overflow: hidden; }
 .badge.nsfw-poor { color: #f2b8b8; border-color: #7a3434; background: #2b1717; }
 .badge.nsfw-unknown { color: var(--muted); }
 #nsfwHint .btn { margin-left: 6px; }
+/* «Улучшить промпт» */
+.enh-text { width: 100%; min-height: 120px; resize: vertical; white-space: pre-wrap; }
+.enh-checks { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13px; }
+.enh-checks li.ok::marker { content: "✓  "; color: var(--ok); }
+.enh-checks li.warn::marker { content: "⚠  "; color: var(--warn); }
+.enh-checks li.sub { margin-left: 14px; color: #f0d9a3; overflow-wrap: anywhere; }
+.enh-neg { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.enh-neg code { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; white-space: normal; background: #0e0e0e; border: 1px solid var(--line2); border-radius: 6px; padding: 6px 8px; font-size: 12.5px; }
+.enh-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }
+.enh-snip { text-align: left; font-size: 11.5px; line-height: 1.35; max-height: 7em; overflow: hidden; }
+.tthumb.enh-card { padding-top: 30px; cursor: pointer; }
