@@ -18,3 +18,24 @@
 @media (max-width: 820px) { .gs-proj select { max-width: 100%; } }
 .gs-mic .btn:not(.rec) .mic-lvl { display: none; }
 .gs-thumbs { display: flex; flex-direction: column; gap: 4px; }
+/* поза: точки суставов и кольцо поворота поверх вида камеры */
+.gs-joints { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+.gs-joints[hidden] { display: none; }
+.gs-dot { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; padding: 0; border-radius: 50%; border: 2px solid #fff; background: rgba(208,138,85,.85); pointer-events: auto; cursor: pointer; touch-action: none; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.gs-dot.ik { background: rgba(127,166,196,.95); width: 18px; height: 18px; margin: -9px 0 0 -9px; cursor: grab; }
+.gs-dot.on { background: #fff; border-color: var(--copper); box-shadow: 0 0 0 3px rgba(208,138,85,.6); }
+.gs-dot[hidden] { display: none; }
+@media (pointer: coarse) { .gs-dot { width: 26px; height: 26px; margin: -13px 0 0 -13px; } .gs-dot.ik { width: 28px; height: 28px; margin: -14px 0 0 -14px; } }
+.gs-ring { position: absolute; width: 92px; height: 92px; margin: -46px 0 0 -46px; border-radius: 50%; border: 6px solid rgba(208,138,85,.55); pointer-events: auto; cursor: grab; touch-action: none; box-sizing: border-box; }
+.gs-ring[hidden] { display: none; }
+.gs-pose .gs-presets, .gs-pose .gs-joint-pick { display: flex; flex-wrap: wrap; gap: 5px; }
+.gs-pose .gs-sliders { display: flex; flex-direction: column; gap: 6px; }
+.gs-pose .rng { grid-template-columns: 1fr 64px; }
+.gs-pose button { white-space: normal; }
+/* кадры (фото): движение камеры, ключи, таймлайн, реплики и видео скрыты */
+body.gs-stills #play, body.gs-stills .tcbox, body.gs-stills #fps, body.gs-stills #speed, body.gs-stills label:has(#montage),
+body.gs-stills .keyctl, body.gs-stills #lanes, body.gs-stills #recVideo2, body.gs-stills #recVideo, body.gs-stills label:has(#exportVideo),
+body.gs-stills .tabs [data-tab=lines], body.gs-stills #camctl label:has(#cm_move), body.gs-stills #camctl label:has(#cm_pov),
+body.gs-stills #camctl .rng:has([data-k=amt]), body.gs-stills #cm_clause, body.gs-stills #camctl .sec:has([data-k=t0]),
+body.gs-stills #camctl label:has(#cm_rack), body.gs-stills #camctl label:has(#cm_fin), body.gs-stills .gs-anim, body.gs-stills #insp .sec.acts,
+body.gs-stills .sec.promptbox:has(#annotPrompt) { display: none !important; }

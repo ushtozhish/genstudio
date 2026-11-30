@@ -49,6 +49,7 @@ with sync_playwright() as p:
                 problems[f"{name}@{w}"] = {"layout": bad[:15], "js": errs[:5]}
             errs.clear()
         pg.goto(BASE + "/#create"); pg.wait_for_timeout(1800)
+        pg.select_option("#modelSelect", "wan22_ti2v_5b"); pg.wait_for_timeout(600)       # видео-модель: проверяются и движения
         pg.evaluate("document.querySelector('#modeTabs button[data-mode=t2v]').click()"); pg.wait_for_timeout(600)  # режим без картинки-кадра
         pg.fill("#prompt", "девушка в красном платье на крыше вечером")
         pg.evaluate("document.querySelector('#camWrap').open = true"); pg.wait_for_timeout(1500)

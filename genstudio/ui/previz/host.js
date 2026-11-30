@@ -8,6 +8,9 @@
   "use strict";
   const qs = new URLSearchParams(location.search);
   const H = { project: null, snap: null, listeners: [], ready: null, saving: false };
+  // «Сцена» — для стартовых кадров (фото): без движения камеры, ключей, таймлайна и видео (старые проекты открываются)
+  window.__GS_STILLS = true;
+  document.body.classList.add("gs-stills");
   window.GSHost = H;
 
   async function api(path, body) {
@@ -149,7 +152,10 @@
     ta.addEventListener("input", () => {});
   }
 
-  H.afterApp = () => { projectBar().catch(console.error); dictation(); if (window.parent !== window) window.parent.postMessage({ type: "gs-scene-ready", project: H.project }, location.origin); };
+  H.afterApp = () => {
+    const ev = document.getElementById("exportVideo"); if (ev) ev.checked = false;   // экспорт — без видео превиза
+    const mt = document.getElementById("montage"); if (mt && mt.checked) mt.click();
+    projectBar().catch(console.error); dictation(); if (window.parent !== window) window.parent.postMessage({ type: "gs-scene-ready", project: H.project }, location.origin); };
   H.ready = (async () => {
     try { H.project = await pickProject(); localStorage.setItem("gs-scene-project", H.project); await refresh(); lastJson = JSON.stringify(H.snap); }
     catch (e) { say("Проекты сцены недоступны: " + e.message); throw e; }

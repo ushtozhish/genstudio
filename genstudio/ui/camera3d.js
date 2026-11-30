@@ -3,7 +3,7 @@
 // Геометрия совпадает с genstudio/camera.py: длинная сторона кадра = 36 мм, азимут 0 — камера спереди,
 // +90 — слева от объекта (объект смотрит вдоль +Z, его левая сторона — +X).
 import * as THREE from "./vendor/three/three.module.js";
-import { figure } from "./previz/engine.js";
+import { mesh as poseMesh, defaultPose } from "./previz/posekit.js";
 
 const D2R = Math.PI / 180;
 
@@ -29,10 +29,9 @@ const MAT = {
 };
 
 
-// фигуры — общим движком «Сцены» (риг «Превиз Omni», previz/engine.js): тот же манекен, что в «Сцене»
-function person(mat) {
-  const col = "#" + mat.color.getHexString();
-  return figure({ id: "p", kind: "person", h: 1.75, w: 0.55, d: 0.35, color: col, lean: 0, hf: 1, __acts: [] });
+// фигуры — тот же позируемый манекен, что в «Сцене» (previz/posekit.js)
+function person(mat, sex = "male") {
+  return poseMesh({ kind: "person", pose: defaultPose(sex) }, "#" + mat.color.getHexString());
 }
 
 // плоская стрелка на полу: куда смотрит объект (его «перед»)
@@ -49,11 +48,11 @@ function buildSubject(kind) {
   if (kind === "person") { g.add(person(MAT.body)); g.add(facingArrow()); }
   else if (kind === "two") {
     const a = person(MAT.body); a.position.x = 0.45; a.rotation.y = -0.45; g.add(a);
-    const b = person(MAT.body2); b.position.x = -0.45; b.rotation.y = 0.45; g.add(b);
+    const b = person(MAT.body2, "female"); b.position.x = -0.45; b.rotation.y = 0.45; g.add(b);
     g.add(facingArrow(0.9));
   } else if (kind === "group") {
     const xs = [-1.2, -0.4, 0.4, 1.2];
-    xs.forEach((x, i) => { const p = person(i % 2 ? MAT.body2 : MAT.body); p.position.set(x, 0, -Math.abs(x) * 0.25); p.rotation.y = -x * 0.12; g.add(p); });
+    xs.forEach((x, i) => { const p = person(i % 2 ? MAT.body2 : MAT.body, i % 2 ? "female" : "male"); p.position.set(x, 0, -Math.abs(x) * 0.25); p.rotation.y = -x * 0.12; g.add(p); });
     g.add(facingArrow(1.0));
   } else if (kind === "object") {
     const top = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.05, 0.7), MAT.wood); top.position.y = 0.735; g.add(top);

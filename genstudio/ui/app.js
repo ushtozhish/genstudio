@@ -3925,6 +3925,24 @@ window.GSBridge = {
     const cm = (m.modes || []).find((x) => x.reference && x.reference.kind === "control" && !x.missing_mb);
     return cm ? { mode_id: cm.id, title: cm.title, is_video: !!cm.is_video, accept: cm.reference.accept || "media", roles: cm.reference.roles } : null;
   },
+  // «Сцена» снимает только кадры (фото): модель с «Создать», если она фото; иначе Z-Image-Turbo, иначе любая фото-модель
+  photoTarget() {
+    const photoMode = (m) => m && (m.modes || []).find((x) => !x.is_video && !(x.inputs || []).some((i) => /image|video/.test(i.id || i)) && !x.missing_mb);
+    let m = curModel(), md = photoMode(m), same = !!md;
+    if (!md) { m = S.installed.find((x) => x.id === "z_image_turbo" && photoMode(x)) || S.installed.find((x) => photoMode(x)); md = photoMode(m); }
+    if (!m || !md) return null;
+    const cm = (m.modes || []).find((x) => x.reference && x.reference.kind === "control" && !x.is_video && !x.missing_mb);
+    const pr = md.presets || {}, sz = same ? [F.width, F.height] : (pr["720p"] || [md.defaults.width || 1024, md.defaults.height || 1024]);
+    const d = md.defaults || {};
+    return { model_id: m.id, model_name: m.name, mode_id: md.id, mode_title: md.title, width: sz[0], height: sz[1], same,
+      control: cm ? { mode_id: cm.id, title: cm.title, is_video: false, roles: cm.reference.roles } : null,
+      steps: same ? F.steps : (d.steps || 8), cfg: same ? F.cfg : (d.cfg ?? 1) };
+  },
+  photoParams(prompt, tg) {
+    const p = { prompt, negative: tg.same ? F.negative : "", width: tg.width, height: tg.height, steps: tg.steps, cfg: tg.cfg, seed: F.seedRandom ? -1 : F.seed, photo: true,
+      loras: tg.same ? F.loras.map((l) => ({ file: l.file, strength: l.strength })) : [], te_device: F.teCpu ? "cpu" : "default" };
+    return p;
+  },
   history() { return S.history || []; },
   fileUrl,
   refresh() { loadHistory(); },

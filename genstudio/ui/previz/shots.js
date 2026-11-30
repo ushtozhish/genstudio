@@ -135,29 +135,32 @@
 
   const shotsSorted = () => PV.S.cams.slice().sort((a, b) => a.t0 - b.t0);
   const clipOf = () => (PV.CLIPS || []).find((x) => x.id === PV.CUR) || null;
-  const label = (c) => { const cl = clipOf(), i = shotsSorted().indexOf(c) + 1; return `Блок ${cl ? cl.order : "?"} · шот ${i}`; };
+  const label = (c) => { const cl = clipOf(), i = shotsSorted().indexOf(c) + 1; return `Блок ${cl ? cl.order : "?"} · кадр ${i}`; };
+  const frameName = (c) => String(c.name || c.id).replace(/^Шот(\s*\d+)/i, "Кадр$1");
 
   async function promptFor(c) {
-    const tg = B ? B.target() : { model_id: "", mode_id: "", is_video: false, width: 1280, height: 720 };
-    return H.api("/api/scene/shot_prompt", { model_id: tg.model_id, mode_id: tg.mode_id, width: tg.width, height: tg.height, shot: shotData(c, !tg.is_video) });
+    const tg = (B && B.photoTarget()) || { model_id: "", mode_id: "", width: 1280, height: 720 };
+    return H.api("/api/scene/shot_prompt", { model_id: tg.model_id, mode_id: tg.mode_id, width: tg.width, height: tg.height, shot: shotData(c, true) });
   }
   async function shoot(c) {
     if (!B) { say("«Снять» работает в окне GenStudio"); return null; }
-    const tg = B.target(), ct = CTRL.kind !== "none" ? B.controlTarget() : null;
+    const tg = B.photoTarget();
+    if (!tg) { say("Нет установленной фото-модели — скачайте Z-Image-Turbo на вкладке «Модели»."); return null; }
+    const ct = CTRL.kind !== "none" ? tg.control : null;
     const mode_id = ct ? ct.mode_id : tg.mode_id;
-    const r = await H.api("/api/scene/shot_prompt", { model_id: tg.model_id, mode_id, width: tg.width, height: tg.height, shot: shotData(c, !(ct ? ct.is_video : tg.is_video)) });
-    const params = B.params(r.prompt, c.dur), files = {};
+    const r = await H.api("/api/scene/shot_prompt", { model_id: tg.model_id, mode_id, width: tg.width, height: tg.height, shot: shotData(c, true) });
+    const params = B.photoParams(r.prompt, tg), files = {};
     if (ct) {
       const map = await controlMap(c, CTRL.kind, tg, ct);
       const role = map.kind === "video" ? "control_video" : "control_image";
       files[ct.roles.includes(role) ? role : ct.roles[0]] = map.token;
       params.control_preprocess = "none"; params.ref_size = "custom";
-      if (ct.is_video) { params.seconds = Math.max(1, Math.min(10, c.dur)); delete params.photo; } else { params.photo = true; delete params.seconds; }
       CTRL.thumbs[`${PV.CUR}/${c.id}`] = { url: map.url, kind: map.kind, map: CTRL.kind };
       try { localStorage.setItem("gs-scene-ctrl-thumbs", JSON.stringify(CTRL.thumbs)); } catch (e) { /* */ }
     }
     params.scene_ref = { project: H.project, clip: PV.CUR, cam: c.id, label: label(c), control: ct ? CTRL.kind : "" };
     const j = await H.api("/api/generate", { model_id: tg.model_id, mode_id, params, files });
+    say(`${label(c)}: в очереди (${tg.model_name}${ct ? ", " + (CTRL.kind === "pose" ? "поза" : "глубина") + " из 3D" : ""}).`);
     B.refresh();
     return j;
   }
@@ -172,26 +175,27 @@
   function render() {
     if (box.closest(".tab").hidden) return;
     box.innerHTML = "";
-    const tg = B ? B.target() : null;
+    const tg = B ? B.photoTarget() : null;
     box.append($h("div", { class: "sec" },
-      $h("h3", { text: "Снять шоты блока" }),
-      $h("p", { class: "hint", text: tg ? `Модель: ${tg.model_name} · ${tg.mode_title} · ${tg.width}×${tg.height}. Сменить — на вкладке «Создать».` : "Откройте «Сцену» в окне GenStudio." }),
+      $h("h3", { text: "Снять кадры блока" }),
+      $h("p", { class: "hint", text: !B ? "Откройте «Сцену» в окне GenStudio." : !tg ? "Нет фото-модели: скачайте Z-Image-Turbo на вкладке «Модели»." :
+        `Модель: ${tg.model_name} · ${tg.width}×${tg.height}${tg.same ? " (как на «Создать»)" : " — фото-модель для кадров; другую выберите на «Создать»"}.` }),
       (() => {
-        const ct = B ? B.controlTarget() : null;
+        const ct = tg ? tg.control : null;
         const sel = $h("select", { "aria-label": "Подсказка из 3D", onchange: (e) => { CTRL.kind = e.target.value; localStorage.setItem("gs-scene-ctrl", CTRL.kind); render(); } },
           ["pose", "depth", "none"].map((v) => { const o = $h("option", { value: v }, { pose: "поза", depth: "глубина", none: "нет" }[v]); if (v === CTRL.kind) o.selected = true; return o; }));
         return $h("div", {},
           $h("label", { class: "f inl" }, $h("span", { text: "Подсказка из 3D" }), sel),
-          $h("p", { class: "hint", text: !ct ? "У выбранной модели нет режима управления — шот снимается только по словам. Поза/глубина из 3D работают с Z-Image-Turbo, Qwen-Image, Wan 2.2 5B (управление), LTX-2.3."
-            : CTRL.kind === "none" ? "Только по словам." : `Режим «${ct.title}»: из 3D рендерится карта ${CTRL.kind === "pose" ? "позы (OpenPose)" : "глубины"}${ct.is_video ? " — видео на всю длину шота" : ""} и уходит вместе с промптом.` }));
+          $h("p", { class: "hint", text: !ct ? "У этой модели нет режима управления — кадр снимается только по словам. Поза/глубина из 3D: Z-Image-Turbo, Qwen-Image."
+            : CTRL.kind === "none" ? "Только по словам." : `Режим «${ct.title}»: из 3D рендерится карта ${CTRL.kind === "pose" ? "позы (OpenPose)" : "глубины"} и уходит вместе с промптом.` }));
       })(),
-      $h("p", { class: "hint", text: "Каждый шот — отдельная генерация: действие шота, внешность персонажей (ассеты), поза и место из 3D, обстановка блока, кадр и движение камеры." }),
+      $h("p", { class: "hint", text: "Каждый кадр — отдельная генерация (стартовый кадр): что в кадре, внешность персонажей (ассеты), поза и место из 3D, обстановка блока, крупность и ракурс камеры." }),
       $h("div", { class: "btnrow" },
         $h("button", { class: "primary", onclick: async (e) => {
           e.target.disabled = true;
-          try { let n = 0; for (const c of shotsSorted()) { await shoot(c); n++; } say(`В очереди шотов: ${n} — смотрите карточки «Сцена · Блок …» в «Задачах».`); }
+          try { let n = 0; for (const c of shotsSorted()) { await shoot(c); n++; } say(`В очереди кадров: ${n} — смотрите карточки «Сцена · Блок …» в «Задачах».`); }
           catch (err) { say("Не удалось: " + err.message); } finally { e.target.disabled = false; render(); }
-        } }, "Снять все шоты блока"),
+        } }, "Снять все кадры блока"),
         B ? $h("button", { onclick: () => B.openTasks() }, "Открыть «Задачи»") : null)));
     for (const c of shotsSorted()) {
       const res = lastResult(c);
@@ -204,12 +208,12 @@
       const pre = $h("pre", { hidden: !open[c.id] }, open[c.id] || "");
       box.append($h("div", { class: "gs-shot" }, $h("div", { class: "gs-thumbs" }, thumb, ctlEl),
         $h("div", {},
-          $h("b", { text: /^шот\s*\d/i.test(c.name || "") ? c.name : `${label(c).split(" · ")[1]} · ${c.name || c.id}` }),
-          $h("div", { class: "hint", text: `${c.t0.toFixed(1)}–${(c.t0 + c.dur).toFixed(1)} с · ${c.f} мм · ${(PV.MOVES[c.move] || {}).ru || c.move}` }),
+          $h("b", { text: /^(шот|кадр)\s*\d/i.test(c.name || "") ? frameName(c) : `${label(c).split(" · ")[1]} · ${frameName(c)}` }),
+          $h("div", { class: "hint", text: `${c.f} мм${c.move && c.move !== "static" ? " · движение не снимается — начальное положение" : ""}` }),
           $h("div", { class: "btnrow" },
-            $h("button", { class: "small primary", onclick: async (e) => { e.target.disabled = true; try { await shoot(c); say(`${label(c)}: в очереди.`); } catch (err) { say("Не удалось: " + err.message); } finally { e.target.disabled = false; render(); } } }, "Снять шот"),
-            $h("button", { class: "small", onclick: async () => { if (open[c.id]) { delete open[c.id]; render(); return; } try { const r = await promptFor(c); open[c.id] = r.prompt; } catch (err) { open[c.id] = "Ошибка: " + err.message; } render(); } }, open[c.id] ? "Скрыть промпт" : "Промпт шота"),
-            $h("button", { class: "small", onclick: () => { PV.S.active = c.id; PV.setT(c.t0 + 0.01); PV.update(); } }, "К шоту")),
+            $h("button", { class: "small primary", onclick: async (e) => { e.target.disabled = true; try { await shoot(c); void 0; } catch (err) { say("Не удалось: " + err.message); } finally { e.target.disabled = false; render(); } } }, "Снять кадр"),
+            $h("button", { class: "small", onclick: async () => { if (open[c.id]) { delete open[c.id]; render(); return; } try { const r = await promptFor(c); open[c.id] = r.prompt; } catch (err) { open[c.id] = "Ошибка: " + err.message; } render(); } }, open[c.id] ? "Скрыть промпт" : "Промпт кадра"),
+            $h("button", { class: "small", onclick: () => { PV.S.active = c.id; PV.setT(c.t0 + 0.01); PV.update(); } }, "Показать")),
           pre)));
     }
   }

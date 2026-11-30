@@ -100,7 +100,7 @@ def classify(sk: dict, props: list[dict] | None = None) -> dict:
     knee_ang = [joint_angle(J["hip" + s], J["knee" + s], J["ankle" + s]) for s in "LR" if "knee" + s in J]
     contacts = []
 
-    if tilt > 55 and pz >= 0.25 * h and wrists and min(wrists) < 0.08 * h and knees and min(knees) < 0.1 * h:
+    if tilt > 55 and pz >= 0.25 * h and wrists and min(wrists) < 0.12 * h and knees and min(knees) < 0.1 * h:
         posture = "on all fours"
     elif tilt > 60 and pz < 0.45 * h:
         posture = "lying on the back" if face[2] > 0.3 else "lying face down" if face[2] < -0.3 else "lying on the side"
@@ -123,17 +123,27 @@ def classify(sk: dict, props: list[dict] | None = None) -> dict:
         if tilt > 12:
             lean = "leaning forward" if dot(unit(hor), fwd) > 0.3 else "leaning back" if dot(unit(hor), fwd) < -0.3 else "leaning to the side"
 
+    # оси тела: вверх — таз→шея, вперёд — поперёк линии бёдер (у лежащих и на четвереньках тоже верно)
+    bup = unit(torso)
+    if "hipL" in J and "hipR" in J:
+        hx = sub(J["hipL"], J["hipR"])
+        cr = (hx[1] * bup[2] - hx[2] * bup[1], hx[2] * bup[0] - hx[0] * bup[2], hx[0] * bup[1] - hx[1] * bup[0])
+        bfw = unit(cr) if length(cr) > 1e-6 else fwd
+    else:
+        bfw = fwd
+    bleft = (bup[1] * bfw[2] - bup[2] * bfw[1], bup[2] * bfw[0] - bup[0] * bfw[2], bup[0] * bfw[1] - bup[1] * bfw[0])
+
     # голова: поворот и наклон относительно корпуса
     head = ""
-    fh = (face[0], face[1], 0.0)
-    if length(fh) > 0.2:
-        yaw = math.degrees(math.atan2(fwd[0] * fh[1] - fwd[1] * fh[0], dot(fwd, unit(fh))))   # +: влево (против часовой сверху)
-        if abs(yaw) > 25 and not posture.startswith("lying"):
+    fy, fx, fu = dot(face, bfw), dot(face, bleft), dot(face, bup)
+    if not posture.startswith("lying"):
+        yaw = math.degrees(math.atan2(fx, fy))                       # +: влево
+        if abs(yaw) > 25 and math.hypot(fx, fy) > 0.25:
             head = "head turned to " + ("the left" if yaw > 0 else "the right")
-    if face[2] > 0.45 and not posture.startswith("lying"):
-        head = (head + ", " if head else "") + "looking up"
-    elif face[2] < -0.45 and not posture.startswith("lying"):
-        head = (head + ", " if head else "") + "looking down"
+        if fu > 0.45:
+            head = (head + ", " if head else "") + "looking up"
+        elif fu < -0.45:
+            head = (head + ", " if head else "") + "looking down"
 
     arms = {}
     for s, side in (("L", "left"), ("R", "right")):
@@ -141,15 +151,30 @@ def classify(sk: dict, props: list[dict] | None = None) -> dict:
             continue
         sh, el, wr = J["shoulder" + s], J["elbow" + s], J["wrist" + s]
         ang = joint_angle(sh, el, wr)
-        c = prop_contact(wr, props or [])
+        laps = [tuple((J["hip" + q][i] + J["knee" + q][i]) / 2 for i in range(3)) for q in "LR" if "hip" + q in J and "knee" + q in J]
+        on_lap = posture.startswith(("sitting", "kneeling")) and laps and min(length(sub(wr, l)) for l in laps) < 0.085 * h
+        c = None if on_lap else prop_contact(wr, props or [])
         if c:
             arms[s] = f"{side} hand resting on {_name(c[0])}" + (" edge" if c[1] == "side" else "")
             contacts.append({"part": "hand" + s, "prop": c[0].get("tag"), "where": c[1]})
             continue
-        reach = dot(sub(wr, sh), fwd)
-        if wr[2] > sh[2] + 0.05 * h:
+        hip = J.get("hip" + s)
+        other_el = J.get("elbow" + ("R" if s == "L" else "L"))
+        d = sub(wr, sh)
+        waist = tuple(hip[i] + bup[i] * 0.1 * h for i in range(3)) if hip is not None else None
+        if posture.startswith(("on all fours", "kneeling", "crouching")) and wr[2] - ground < 0.1 * h:
+            arms[s] = f"{side} hand on the ground"
+        elif on_lap:
+            arms[s] = f"{side} hand resting on the lap"
+        elif tilt > 30 and sh[2] - wr[2] > 0.25 * h and ang > 140:
+            arms[s] = f"{side} arm hanging down"
+        elif waist is not None and length(sub(wr, waist)) < 0.09 * h and ang < 135:
+            arms[s] = f"{side} hand on the hip"
+        elif other_el is not None and length(sub(wr, other_el)) < 0.09 * h and ang < 140:
+            arms[s] = f"{side} arm folded across the chest"
+        elif dot(d, bup) > 0.05 * h:
             arms[s] = f"{side} arm raised"
-        elif reach > 0.22 * h and wr[2] > pelvis[2]:
+        elif dot(d, bfw) > 0.22 * h and not posture.startswith(("lying", "on all fours")):
             arms[s] = f"{side} arm extended forward"
         elif ang < 125:
             arms[s] = f"{side} arm bent"
@@ -186,7 +211,7 @@ def _crossed(J: dict) -> bool:
     hx = sub(J["hipL"], J["hipR"])
     ax = sub(J["ankleL"], J["ankleR"])
     hx2, ax2 = (hx[0], hx[1], 0.0), (ax[0], ax[1], 0.0)
-    return length(ax2) > 0.03 and dot(hx2, ax2) < 0
+    return length(hx2) > 0 and dot(unit(hx2), ax2) < -0.05     # лодыжки зашли друг за друга больше чем на 5 см
 
 
 def _arms_text(arms: dict) -> str:
@@ -195,8 +220,10 @@ def _arms_text(arms: dict) -> str:
     a, b = arms.get("L"), arms.get("R")
     if a and b:
         ka, kb = a.split(" ", 1)[1], b.split(" ", 1)[1]
-        if ka == kb and "resting" not in ka:
-            return "both " + ka.replace("arm ", "arms ").replace("hand ", "hands ").replace("the side", "the sides")
+        if ka == kb:
+            if ka == "arm folded across the chest":
+                return "arms crossed over the chest"
+            return "both " + ka.replace("arm ", "arms ").replace("hand ", "hands ").replace("the side", "the sides").replace("the hip", "the hips").replace("the lap", "the lap")
         return f"{a}, {b}"
     return a or b or ""
 
@@ -306,16 +333,45 @@ def changes(a: dict, b: dict, drop: set[str] | None = None) -> str:
     return ", ".join(out)
 
 
+def _text_per_person(text: str, people: list[dict], names: dict) -> dict:
+    """Какие куски текста шота относятся к какому персонажу: фразы с его именем; фразы без имён («who sits…»,
+    «he kneels») — к последнему названному; если имён в тексте нет совсем — всё к каждому."""
+    import re as _re
+    clauses = [c for c in _re.split(r"(?<=[.;!?])\s+|,\s+", text or "") if c.strip()]
+    low = lambda s: s.lower()
+    mentioned_any = False
+    per: dict = {id(sk): [] for sk in people}
+    last: list = []
+    for c in clauses:
+        who = [sk for sk in people if any(_re.search(r"\b" + _re.escape(low(n)) + r"\b", low(c)) for n in names[id(sk)])]
+        if who:
+            mentioned_any = True
+            last = [who[-1]] if len(who) > 1 and _re.search(r"\b(who|whom)\b", low(c)) else who
+            # «A raises his hand to greet B»: действие — у первого названного
+            target = [who[0]] if len(who) > 1 else who
+        else:
+            target = last
+        for sk in target:
+            per[id(sk)].append(c)
+        if who and len(who) > 1:
+            last = [who[-1]]
+    if not mentioned_any:
+        return {k: text or "" for k in per}
+    return {k: " ".join(v) for k, v in per.items()}
+
+
 def describe(people: list[dict], props: list[dict], cam: dict | None, looks: dict | None = None,
              text: str = "", people_end: list[dict] | None = None) -> list[dict]:
     """Все персонажи кадра → [{tag, text}], ближние к камере — первыми; «in front of / behind» — между ними.
     text — действие шота: части тела, о которых он говорит, поза рига не описывает. people_end — скелеты
     в конце шота (видео): изменения позы — «by the end, …»."""
-    drop = deferred_parts(text)
+    names = {id(sk): [n for n in (str(sk.get("tag") or "").lstrip("@"), str(sk.get("label") or "")) if n] for sk in people}
+    per = _text_per_person(text, people, names)
     ends = {sk.get("id") or sk.get("tag"): sk for sk in people_end or []}
     out = []
     for sk in people:
         pose = classify(sk, props)
+        drop = deferred_parts(per.get(id(sk), ""))
         pose["words"] = words(pose, drop)
         end = ends.get(sk.get("id") or sk.get("tag"))
         if end is not None:

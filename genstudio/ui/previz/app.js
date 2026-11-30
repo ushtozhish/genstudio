@@ -175,6 +175,7 @@ function setCam(c,k,v){
 function aimPoint(c,t){const o=objAt(c.target,t); if(!o) return null; const e=eyePoint(o); return {x:e.x,y:e.y,z:c.thAuto?e.z:c.th};}
 function lookAngles(s,p){const dx=p.x-s.x,dy=p.y-s.y,dz=p.z-s.z;return {yaw:wrap360(Math.atan2(dx,dy)*DEG),pitch:Math.atan2(dz,Math.hypot(dx,dy))*DEG};}
 function camState(c,t){
+  if(window.__GS_STILLS) t=c.t0;
   c=camBase(c,t);
   const u=c.dur>0?clamp((t-c.t0)/c.dur,0,1):0, e=smooth(u);
   const ew=u<0.35?0:u>0.65?1:smooth((u-0.35)/0.3);
@@ -247,6 +248,7 @@ if(!has3D){
 function M(color,extra){return new THREE.MeshStandardMaterial(Object.assign({color,roughness:.85},extra||{}));}
 function add(g,mesh,x,y,z){mesh.position.set(x||0,y||0,z||0);mesh.castShadow=true;mesh.receiveShadow=true;g.add(mesh);return mesh;}
 function buildMesh(o){
+  if(o.kind==='person'&&window.GSPose){const g=new THREE.Group(), b=window.GSPose.mesh(o); g.add(b); g.userData.body=b; b.userData.rig={gs:true}; return g;}
   const g=new THREE.Group(), b=new THREE.Group(), mat=M(o.color); g.add(b); g.userData.body=b;
   if(buildRig(o,b)) return g;
   if(o.kind==='box'&&o.w>6*o.d&&o.h<=3){ // a road: brown dirt with two wheel ruts, so it reads as a road, not as a stripe
@@ -282,7 +284,7 @@ function syncMeshes(objs){
   if(!has3D) return;
   const seen={};
   objs.forEach(o=>{
-    const sig=[o.kind,o.w,o.d,o.h,o.color].join('|');
+    const sig=[o.kind,o.w,o.d,o.h,o.color,o.pose?o.pose.sex+':'+o.pose.build:''].join('|');
     let c=meshCache[o.id];
     if(!c||c.sig!==sig){ if(c){objGroup.remove(c.g);c.g.traverse(m=>{if(m.geometry)m.geometry.dispose();if(m.material)m.material.dispose();});}
       c=meshCache[o.id]={sig,g:buildMesh(o)}; objGroup.add(c.g); }
@@ -310,6 +312,7 @@ function viewCam(){
 }
 function render3D(){
   const c=viewCam(); if(!c) return;
+  if(window.__GS_STILLS&&!S.montage&&Math.abs(S.T-(c.t0+0.001))>1e-6) S.T=c.t0+0.001;
   const cs=camState(c,S.T);
   $('#hud').textContent=`${c.name} · ${MOVES[c.move].name} · ${fmt(S.T,2)} с${c.dof==='shallow'?' · малая ГРИП':''}${obj(c.rackTo)&&S.T>=c.t0+(+c.rackAt||1)?' · фокус → '+obj(c.rackTo).tag:''}`;
   if(!has3D) return;
@@ -654,7 +657,7 @@ function buildCamCtl(){
   camctl.innerHTML=`
    <div class="sec">
      <h3>Камера ${S.cams.indexOf(c)+1}</h3>
-     ${txt('Название шота','name',c.name)}
+     ${txt('Название кадра','name',c.name)}
      <label class="f"><span>Пресет движения</span><select data-k="move" id="cm_move">${mv}</select></label>
      ${c.move==='pov'?`<label class="f"><span>Чьими глазами</span><select data-k="pov" id="cm_pov">${S.objects.map(o=>`<option value="${o.id}"${c.pov===o.id?' selected':''}>${esc(o.tag)}</option>`).join('')}</select></label><p class="hint">Камера сидит в глазах объекта и едет вместе с ним по его ключам; сам объект в кадре скрыт. Положение и высота ниже не действуют. «Куда смотрит»: цель — смотрит на неё; свободная или цель = он сам — смотрит по ходу движения.</p>`:''}
      ${M_.unit?rng(c.move==='zoom'?'Конечное фокусное':c.move==='handheld'?'Сила тряски':'Величина','amt',c.amt,amtRange[0],amtRange[1],amtRange[2],M_.unit):''}
@@ -688,7 +691,7 @@ function buildCamCtl(){
      ${num('Перевод фокуса на секунде шота','rackAt',c.rackAt==null?1:c.rackAt,0.1)}
    </div>
    <div class="sec">
-     <h3>Шот · действие для промта</h3>
+     <h3>Кадр · что в кадре (для промпта)</h3>
      <label class="f"><span>Что происходит в шоте (англ., одно простое действие)</span><textarea id="cm_act" data-k="act" rows="3">${esc(c.act||'')}</textarea></label>
      <label class="f"><span>Финальное состояние к концу шота (англ.)</span><textarea id="cm_fin" data-k="fin" rows="2">${esc(c.fin||'')}</textarea></label>
      <p class="hint">Финал попадает в промт как «By X s …; X–Y s held still» — за секунду до склейки.</p>
@@ -731,14 +734,14 @@ function buildInspector(){
     <p class="hint">${t.keys.length?`Ключей: ${t.keys.length}. Значения ниже — на ${fmt(S.T,2)} с, правка создаёт или меняет ключ в этот момент.`:'Ключей нет: правка меняет положение на всё время.'}</p>
     <div class="row3">${num('X, м','x',+e.x.toFixed(2))}${num('Y, м','y',+e.y.toFixed(2))}${num('Нормаль, °','az',Math.round(e.az),1)}</div>
     ${num('Над землёй, м','dz',+e.dz.toFixed(2),0.05)}
-    ${person?`<div class="f"><span>Поза</span><div class="btnrow">${POSES.map((p,i)=>`<button class="small" data-pose="${i}">${p[0]}</button>`).join('')}</div></div>
+    ${person&&!window.GSPose?`<div class="f"><span>Поза</span><div class="btnrow">${POSES.map((p,i)=>`<button class="small" data-pose="${i}">${p[0]}</button>`).join('')}</div></div>
       ${rng('Наклон корпуса: + вперёд, − назад','lean',e.lean,-90,90,1,'°')}
       ${rng('Рост в позе (1 — стоит)','hf',e.hf,0.3,1,0.01,'×')}`:''}
     ${t.kind==='dog'?rng('Голова вниз (нюхает)','lean',Math.max(0,e.lean),0,80,1,'°'):''}
     <div class="row3">${num('Ширина','w',t.w,0.05)}${num('Глубина','d',t.d,0.05)}${num('Высота','h',t.h,0.05)}</div>
     <label class="f"><span>Цвет на превизе</span><input id="f_color" data-k="color" type="color" value="${t.color}"></label>
     <div class="btnrow"><button id="dup">Дублировать</button><button id="del" class="danger">Удалить</button></div>
-    <h3 style="margin-top:6px">Ключи анимации</h3>
+    <div class="gs-anim"><h3 style="margin-top:6px">Ключи анимации</h3>
     <div class="keys">${t.keys.map((k,i)=>`<div class="key"><span>${fmt(k.t,2)} с · (${fmt(k.x,2)}; ${fmt(k.y,2)}) · ${Math.round(k.az)}°${person?' · '+poseWords(Object.assign({},t,k))[1]:''}${k.dz>0.05?' · h '+fmt(k.dz,2):''}</span><button class="small" data-go="${i}">Перейти</button><button class="small danger" data-delk="${i}" aria-label="Удалить ключ">×</button></div>`).join('')||'<p class="empty">Нет ключей.</p>'}</div>
     <div class="btnrow"><button id="addKey">Ключ на ${fmt(S.T,2)} с</button>${t.keys.length?'<button id="clrKeys" class="danger">Удалить все ключи</button>':''}</div>
     ${person||/^(horse|dog)$/.test(t.kind)?`<h3 style="margin-top:6px">Толчок / отлёт</h3>
@@ -746,7 +749,7 @@ function buildInspector(){
     <label class="f"><span>Направление</span><select id="pu_dir"><option value="away">назад, против своей нормали</option><option value="fwd">вперёд по своей нормали</option>${others.map(o=>`<option value="from:${o.id}">от ${esc(o.tag)}</option>`).join('')}<option value="az">по азимуту</option></select></label>
     <div class="row3">${num('Азимут, °','pu_az',90,1)}${num('Дистанция, м','pu_dist',1.6,0.1)}${num('За, с','pu_dur',0.8,0.1)}</div>
     <div class="row2"><label class="f"><span>В конце</span><select id="pu_end">${END_POSES.map(p=>`<option value="${p[0]}">${p[1]}</option>`).join('')}</select></label>${num('Над землёй в конце, м','pu_dz',0,0.05)}</div>
-    <button id="pu_go" class="primary">Добавить отлёт с ${fmt(S.T,2)} с</button>`:''}`;
+    <button id="pu_go" class="primary">Добавить отлёт с ${fmt(S.T,2)} с</button>`:''}</div>`;
   $('#dup').onclick=()=>{const c=JSON.parse(JSON.stringify(t));c.id=newId('o');c.x=+(c.x+0.6).toFixed(2);c.keys.forEach(k=>k.x=+(k.x+0.6).toFixed(2));c.label+=' 2';S.objects.push(c);S.sel={type:'obj',id:c.id};refreshAll();};
   $('#del').onclick=()=>{S.objects=S.objects.filter(o=>o!==t);S.cams.forEach(c=>{if(c.target===t.id){const cs=camState(c,c.t0);c.mode='free';c.yaw=cs.yaw;c.pitch=cs.pitch;}});S.sel=null;refreshAll();};
   $('#addKey').onclick=()=>{upsertKey(t,S.T);buildInspector();update();save();};
@@ -1272,6 +1275,7 @@ function rv(x,y,z){return {x,y,z};}
 function radd(a,b,k){k=k==null?1:k;return {x:a.x+b.x*k,y:a.y+b.y*k,z:a.z+b.z*k};}
 function rnorm(v){const l=Math.hypot(v.x,v.y,v.z)||1;return {x:v.x/l,y:v.y/l,z:v.z/l};}
 function rigPose(o,t,k,ph){
+  if(o.kind==='person'&&window.GSPose) return window.GSPose.rigP(o,gsSeat(o));
   const P={bones:[],balls:[],whole:0};
   const bone=(a,b,r,c)=>P.bones.push({a,b,r,c}), ball=(p,r,c)=>P.balls.push({p,r,c});
   if(o.kind==='person'){
@@ -1389,7 +1393,9 @@ function rigMotion(raw,t){ // walk/trot amount k and gait phase from the object'
   let dist=0, prev=evalObj(raw,0); for(let u=0.05;u<=t+1e-6;u+=0.05){const c=evalObj(raw,u); dist+=Math.hypot(c.x-prev.x,c.y-prev.y); prev=c;}
   return {k:Math.min(1,v/vmax), ph:2*Math.PI*dist/stride};
 }
+function gsSeat(o){const so=o.pose&&o.pose.sit&&obj(o.pose.sit); return so?{seatY:(so.dz||0)+so.h-(o.dz||0)}:{};}
 function poseRig(b,o){
+  if(b.userData.rig&&b.userData.rig.gs){window.GSPose.update(b,o,gsSeat(o));return;}
   const R=b.userData.rig; if(!R) return; b.scale.y=1;
   if(R.static){b.rotation.x=0; return;}
   const raw=obj(o.id)||o, m=raw.keys&&raw.keys.length?rigMotion(raw,S.T):{k:0,ph:0};
@@ -2841,5 +2847,5 @@ window.__PV={get S(){return S;}, set S(v){S=v;}, get CLIPS(){return CLIPS;}, get
   get renderer(){return renderer;}, get scene(){return scene;}, get tcam(){return tcam;}, get has3D(){return has3D;}, get T(){return S.T;},
   camState, camBy, activeCam, sceneAt, evalObj, obj, rigPose, rigMotion, rigActs, rigToWorld, eyePoint, poseWords, vfov, hfov,
   lensOf, lensTxt, setupCam, syncMeshes, sizeView, render3D, update, refreshAll, loadClip, omniPrompt, envGlobal, MOVES,
-  setT, ASPECT, save, say, dir, aimPoint, rigToLocal};
+  setT, ASPECT, save, say, dir, aimPoint, rigToLocal, selected, buildInspector, refreshAll, get meshCache(){return meshCache;}};
 })();

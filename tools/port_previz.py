@@ -35,6 +35,37 @@ APP_PATCHES = [
      "'<p class=\"empty\">Блоков пока нет — нажмите «+ Блок» и напишите текст блока (до 10 с).</p>'",
      "нет Claude"),
     ("· ${c.from==='claude'?'Claude':'вы'}`", "`", "без «Claude/вы»"),
+    ("function buildMesh(o){",
+     "function buildMesh(o){\n"
+     "  if(o.kind==='person'&&window.GSPose){const g=new THREE.Group(), b=window.GSPose.mesh(o); g.add(b); g.userData.body=b; b.userData.rig={gs:true}; return g;}",
+     "персонаж — позируемый манекен GenStudio (posekit.js)"),
+    ("function poseRig(b,o){",
+     "function gsSeat(o){const so=o.pose&&o.pose.sit&&obj(o.pose.sit); return so?{seatY:(so.dz||0)+so.h-(o.dz||0)}:{};}\n"
+     "function poseRig(b,o){\n  if(b.userData.rig&&b.userData.rig.gs){window.GSPose.update(b,o,gsSeat(o));return;}",
+     "поза манекена из o.pose (сиденье — o.pose.sit)"),
+    ("function rigPose(o,t,k,ph){",
+     "function rigPose(o,t,k,ph){\n  if(o.kind==='person'&&window.GSPose) return window.GSPose.rigP(o,gsSeat(o));",
+     "суставы персонажа (поза → слова, карта позы) — из манекена"),
+    ("    const sig=[o.kind,o.w,o.d,o.h,o.color].join('|');",
+     "    const sig=[o.kind,o.w,o.d,o.h,o.color,o.pose?o.pose.sex+':'+o.pose.build:''].join('|');",
+     "смена пола/телосложения пересобирает фигуру"),
+    ("    ${person?`<div class=\"f\"><span>Поза</span>",
+     "    ${person&&!window.GSPose?`<div class=\"f\"><span>Поза</span>",
+     "старые «Поза / Наклон / Рост в позе» скрыты — поза задаётся манекеном"),
+    ("function camState(c,t){\n  c=camBase(c,t);",
+     "function camState(c,t){\n  if(window.__GS_STILLS) t=c.t0;\n  c=camBase(c,t);",
+     "кадры: камера неподвижна — её начальное положение (старые проекты с движением открываются)"),
+    ("function render3D(){\n  const c=viewCam(); if(!c) return;",
+     "function render3D(){\n  const c=viewCam(); if(!c) return;\n"
+     "  if(window.__GS_STILLS&&!S.montage&&Math.abs(S.T-(c.t0+0.001))>1e-6) S.T=c.t0+0.001;",
+     "кадры: сцена — в момент выбранного кадра"),
+    ("${txt('Название шота','name',c.name)}", "${txt('Название кадра','name',c.name)}", "шот → кадр"),
+    ("<h3>Шот · действие для промта</h3>", "<h3>Кадр · что в кадре (для промпта)</h3>", "шот → кадр"),
+    ('    <h3 style="margin-top:6px">Ключи анимации</h3>', '    <div class="gs-anim"><h3 style="margin-top:6px">Ключи анимации</h3>',
+     "ключи/отлёт объекта — одним блоком (в кадрах скрыт)"),
+    ("<button id=\"pu_go\" class=\"primary\">Добавить отлёт с ${fmt(S.T,2)} с</button>`:''}`;",
+     "<button id=\"pu_go\" class=\"primary\">Добавить отлёт с ${fmt(S.T,2)} с</button>`:''}</div>`;",
+     "конец блока анимации"),
     ("    P.anchors={head,chest};",
      "    P.anchors={head,chest}; P.joints={pelvis:hip,chest,neck,head,face:radd(head,fwd,HR)};",
      "именованные суставы для «поза → слова» и карт позы"),
@@ -53,7 +84,7 @@ APP_PATCHES = [
      "  get renderer(){return renderer;}, get scene(){return scene;}, get tcam(){return tcam;}, get has3D(){return has3D;}, get T(){return S.T;},\n"
      "  camState, camBy, activeCam, sceneAt, evalObj, obj, rigPose, rigMotion, rigActs, rigToWorld, eyePoint, poseWords, vfov, hfov,\n"
      "  lensOf, lensTxt, setupCam, syncMeshes, sizeView, render3D, update, refreshAll, loadClip, omniPrompt, envGlobal, MOVES,\n"
-     "  setT, ASPECT, save, say, dir, aimPoint, rigToLocal};",
+     "  setT, ASPECT, save, say, dir, aimPoint, rigToLocal, selected, buildInspector, refreshAll, get meshCache(){return meshCache;}};",
      "доступ к сцене для GenStudio"),
     ("say('Сцена этого блока повреждена — попросите Claude пересобрать её.');",
      "say('Сцена этого блока повреждена — откройте «JSON сцены» во вкладке «Сцена» и исправьте или соберите заново.');",
@@ -66,6 +97,8 @@ APP_PATCHES = [
 
 
 PAGE_PATCHES = [
+    ('<button id="addCam">Камера</button>', '<button id="addCam">Кадр (камера)</button>', "кнопка «Кадр»"),
+    ('<button data-tab="cam" class="on">Камера</button>', '<button data-tab="cam" class="on">Кадр</button>', "вкладка «Кадр»"),
     ('<p class="hint">Набросайте текст как есть — словами или голосом — → «✍ На правку»: Claude перепишет текст по '
      'сценарным нормам прямо здесь (не понравилось — «↶ Мой вариант»). → «🎬 В превиз»: Claude соберёт по тексту сцену — '
      'объекты, движение, камеры, ассеты. «Сохранить сцену» просто сохраняет ваши правки.</p>',
@@ -73,7 +106,7 @@ PAGE_PATCHES = [
      '«Снять» (справа) ставит шоты блока в очередь GenStudio.</p>',
      "подсказка без Claude"),
     ('      <button data-tab="scene">Сцена</button>',
-     '      <button data-tab="scene">Сцена</button>\n      <button data-tab="shots">Снять</button>',
+     '      <button data-tab="scene">Сцена</button>\n      <button data-tab="shots">Снять кадры</button>',
      "вкладка «Снять»: шоты блока → генерации GenStudio"),
     ('    <div class="tab" data-tab="scene" hidden>',
      '    <div class="tab" data-tab="shots" hidden><div id="gsShots" class="gs-shots"></div></div>\n\n'

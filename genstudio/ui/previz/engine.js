@@ -5,6 +5,7 @@ function rv(x,y,z){return {x,y,z};}
 function radd(a,b,k){k=k==null?1:k;return {x:a.x+b.x*k,y:a.y+b.y*k,z:a.z+b.z*k};}
 function rnorm(v){const l=Math.hypot(v.x,v.y,v.z)||1;return {x:v.x/l,y:v.y/l,z:v.z/l};}
 function rigPose(o,t,k,ph){
+  if(o.kind==='person'&&window.GSPose) return window.GSPose.rigP(o,gsSeat(o));
   const P={bones:[],balls:[],whole:0};
   const bone=(a,b,r,c)=>P.bones.push({a,b,r,c}), ball=(p,r,c)=>P.balls.push({p,r,c});
   if(o.kind==='person'){
