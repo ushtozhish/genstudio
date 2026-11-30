@@ -524,15 +524,24 @@ function writeForm() {
   $("#prompt").value = F.prompt; $("#negative").value = F.negative;
   $("#steps").value = F.steps; $("#cfg").value = F.cfg; $("#fps").value = F.fps;
   $("#seed").value = F.seed; $("#seedRandom").checked = F.seedRandom; $("#seed").disabled = F.seedRandom;
+  renderSeedLock();
   renderLoras();
 }
+// закреплённый seed виден всегда (а не только в свёрнутом «Дополнительно»): после «Повторить» / «Новый»
+// легко забыть, что seed зафиксирован, и удивляться одинаковым картинкам
+function renderSeedLock() {
+  const el = $("#seedLock"); if (!el) return;
+  el.classList.toggle("hidden", !!F.seedRandom);
+  $("#seedLockN").textContent = String(F.seed);
+}
+$("#seedLockRandom").onclick = () => { F.seedRandom = true; writeForm(); saveUi(); if (typeof updateAdvResetInfo === "function") updateAdvResetInfo(); toast("Seed снова случайный", "ok"); };
 $("#prompt").addEventListener("input", (e) => { F.prompt = e.target.value; saveUi(); });
 $("#negative").addEventListener("input", (e) => { F.negative = e.target.value; saveUi(); });
 $("#steps").addEventListener("input", (e) => { F.steps = Math.max(1, +e.target.value || 1); estimate(); saveUi(); });
 $("#cfg").addEventListener("input", (e) => { F.cfg = +e.target.value; saveUi(); });
 $("#fps").addEventListener("input", (e) => { F.fps = Math.max(1, +e.target.value || 16); updateFramesInfo(); saveUi(); });
-$("#seed").addEventListener("input", (e) => { F.seed = Math.max(0, Math.floor(+e.target.value || 0)); saveUi(); });
-$("#seedRandom").onchange = (e) => { F.seedRandom = e.target.checked; $("#seed").disabled = F.seedRandom; saveUi(); };
+$("#seed").addEventListener("input", (e) => { F.seed = Math.max(0, Math.floor(+e.target.value || 0)); renderSeedLock(); saveUi(); });
+$("#seedRandom").onchange = (e) => { F.seedRandom = e.target.checked; $("#seed").disabled = F.seedRandom; renderSeedLock(); saveUi(); };
 $("#seedDice").onclick = () => { F.seed = Math.floor(Math.random() * 2 ** 32); F.seedRandom = false; writeForm(); saveUi(); };
 $("#seedCopy").onclick = () => copyText(String(F.seed));
 function copyText(t, shown) {
@@ -567,11 +576,9 @@ function renderDrops(mode) {
       const isVideo = file.type.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i.test(file.name);
       if (inp.accept === "image" && isVideo) { toast("Сюда нужна картинка", "err"); return; }
       if (inp.accept === "video" && !isVideo) { toast("Сюда нужно видео", "err"); return; }
-      const fd = new FormData(); fd.append("file", file, file.name);
       d.classList.add("over");
       try {
-        const r = await api("/api/upload", fd);
-        F.filesMeta[r.token] = { name: r.name, kind: r.kind };
+        const r = await uploadFile(file);
         inp.alts.forEach((a) => delete F.files[a]);
         const role = inp.alts.length > 1 ? (inp.alts.find((a) => a.includes(r.kind)) || inp.alts[0]) : key;
         F.files[role] = r.token;
@@ -581,9 +588,7 @@ function renderDrops(mode) {
     d.addEventListener("click", (e) => { if (e.target !== fileIn) fileIn.click(); });
     d.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
     fileIn.onchange = () => take(fileIn.files[0]);
-    d.addEventListener("dragover", (e) => { e.preventDefault(); d.classList.add("over"); });
-    d.addEventListener("dragleave", () => d.classList.remove("over"));
-    d.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); d.classList.remove("over"); take(e.dataTransfer.files[0]); });
+    acceptDrops(d, (files) => take(files[0]));
     d.append(fileIn);
     box.append(d);
   }
@@ -610,6 +615,7 @@ function refEstimateOpts(mode) {
 }
 function refSourceRole(mode) { return (mode.reference.roles || []).find((r) => F.files[r]) || null; }
 async function uploadFile(file) {
+  if (file && file.gsOut) return outputToken(file.gsOut);
   const fd = new FormData(); fd.append("file", file, file.name);
   const r = await api("/api/upload", fd);
   F.filesMeta[r.token] = { name: r.name, kind: r.kind };
@@ -640,11 +646,122 @@ function dropZone(opts) {
   d.addEventListener("click", (e) => { if (e.target !== fileIn) fileIn.click(); });
   d.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
   fileIn.onchange = () => take(fileIn.files);
-  d.addEventListener("dragover", (e) => { e.preventDefault(); d.classList.add("over"); });
-  d.addEventListener("dragleave", () => d.classList.remove("over"));
-  d.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); d.classList.remove("over"); take(e.dataTransfer.files); });
+  acceptDrops(d, take);
   return d;
 }
+
+// ---------- перетаскивание результатов из «Задач» ----------
+// Внутри приложения: карточка → любая зона файла/примера (MIME application/x-genstudio-output, файл не загружается
+// заново — сервер даёт токен «out:…», и движок читает его прямо из папки результатов). Наружу: DownloadURL (браузер),
+// в окне приложения — кнопка «Перетащить» (перетаскивание средствами Windows) и «Копировать файл» (буфер обмена).
+const GS_MIME = "application/x-genstudio-output";
+let DRAG_OUT = null;
+function outFile(o) { return { name: o.name, type: o.kind === "video" ? "video/mp4" : "image/png", gsOut: o }; }
+function dtOutput(dt) {
+  if (!dt) return null;
+  try { const t = dt.getData(GS_MIME); if (t) return JSON.parse(t); } catch (e) { /* */ }
+  return [...(dt.types || [])].includes(GS_MIME) ? DRAG_OUT : null;
+}
+function dtHasFiles(dt) { const t = [...((dt && dt.types) || [])]; return t.includes(GS_MIME) || t.includes("Files"); }
+async function outputToken(o) {
+  const r = await api("/api/input/from_output", { path: o.path });
+  F.filesMeta[r.token] = { name: r.name, kind: r.kind, path: r.path };
+  return r;
+}
+// зона принимает и файлы из Проводника, и результаты из «Задач»; onFiles получает список (File или outFile)
+function acceptDrops(d, onFiles) {
+  d.addEventListener("dragover", (e) => { if (!dtHasFiles(e.dataTransfer)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; d.classList.add("over"); });
+  d.addEventListener("dragleave", (e) => { if (!d.contains(e.relatedTarget)) d.classList.remove("over"); });
+  d.addEventListener("drop", (e) => {
+    e.preventDefault(); e.stopPropagation(); d.classList.remove("over");
+    const o = dtOutput(e.dataTransfer);
+    onFiles(o ? [outFile(o)] : [...(e.dataTransfer.files || [])]);
+  });
+}
+function makeOutputDraggable(el, o) {
+  el.draggable = true;
+  el.addEventListener("dragstart", (e) => {
+    DRAG_OUT = { path: o.path, name: o.name, kind: o.kind };
+    const dt = e.dataTransfer;
+    dt.effectAllowed = "copy";
+    dt.setData(GS_MIME, JSON.stringify(DRAG_OUT));
+    dt.setData("text/plain", o.name);
+    // перетаскивание наружу (Chrome/Edge): Проводник получает файл по ссылке
+    const mime = o.kind === "video" ? "video/mp4" : /\.jpe?g$/i.test(o.name) ? "image/jpeg" : /\.webp$/i.test(o.name) ? "image/webp" : "image/png";
+    try { dt.setData("DownloadURL", `${mime}:${o.name}:${location.origin}${fileUrl(o.path)}`); } catch (e2) { /* */ }
+    const img = el.querySelector("img"); if (img && img.complete) { try { dt.setDragImage(img, 24, 24); } catch (e3) { /* */ } }
+    document.body.classList.add("gs-dragging");
+  });
+  el.addEventListener("dragend", () => { DRAG_OUT = null; document.body.classList.remove("gs-dragging"); $$(".drop.over").forEach((x) => x.classList.remove("over")); });
+}
+// Куда можно положить результат в текущем режиме (для меню «В референс ▸» — телефон, сенсорный экран, клавиатура)
+function outputTargets(o) {
+  const mode = curMode(); const list = [];
+  if (!mode) return list;
+  const rr = refRoles(mode);
+  for (const inp of modeInputs(mode).filter((i) => !i.alts.some((a) => rr.has(a)))) {
+    if (inp.accept === "image" && o.kind === "video") continue;
+    if (inp.accept === "video" && o.kind !== "video") continue;
+    const has = inp.alts.some((a) => F.files[a]);
+    list.push({ label: inp.title + (has ? " (заменить)" : ""), run: async () => {
+      const r = await outputToken(o);
+      inp.alts.forEach((a) => delete F.files[a]);
+      F.files[inp.alts.length > 1 ? (inp.alts.find((a) => a.includes(r.kind)) || inp.alts[0]) : inp.id] = r.token;
+    } });
+  }
+  const ref = mode.reference;
+  if (ref && ref.kind === "images" && o.kind !== "video") {
+    const filled = ref.roles.filter((r) => F.files[r]);
+    if (filled.length < ref.max) list.push({ label: filled.length ? `Пример ${filled.length + 1} (добавить)` : "Пример", run: async () => { const r = await outputToken(o); F.files[ref.roles.find((x) => !F.files[x])] = r.token; } });
+    filled.forEach((role, i) => list.push({ label: `Пример ${i + 1} (заменить)`, run: async () => { const r = await outputToken(o); F.files[role] = r.token; } }));
+  } else if (ref && !(ref.accept === "image" && o.kind === "video")) {
+    list.push({ label: (refSourceRole(mode) ? "Пример (заменить)" : "Пример"), run: async () => {
+      const r = await outputToken(o); ref.roles.forEach((x) => delete F.files[x]);
+      const want = r.kind === "video" ? "control_video" : "control_image";
+      F.files[ref.roles.includes(want) ? want : ref.roles[0]] = r.token; S.refMap = null;
+    } });
+  }
+  return list;
+}
+async function outputToRef(o) {
+  const list = outputTargets(o);
+  const extra = o.kind === "image" ? [{ label: "Промпт с референса (JSON)", describe: true }] : [];
+  if (!list.length && !extra.length) { toast("В этом режиме нет полей для файла", "err"); return; }
+  const box = h("div", { class: "ref-pick" }, h("p", { class: "muted small" }, `«${o.name}» — куда положить (режим «${(curMode() || {}).title || ""}»):`));
+  const r = await new Promise((res) => {
+    [...list, ...extra].forEach((t, i) => box.append(h("button", { class: "btn", onclick: () => { res(i); closeModal(undefined); } }, t.label)));
+    modal("В референс", box, [{ text: "Отмена", value: undefined }]).then(() => res(undefined));
+  });
+  if (r === undefined) return;
+  const t = [...list, ...extra][r];
+  if (t.describe) { openDescribe({ path: o.path, name: o.name }); return; }
+  try { await t.run(); } catch (e) { return; }
+  const mode = curMode(); renderDrops(mode); renderRef(mode); estimate(); saveUi(); updateGenButton();
+  switchTab("create");
+  toast(`«${o.name}» → ${t.label.replace(/ \((заменить|добавить)\)$/, "")}`, "ok");
+}
+async function copyOutputFile(o) {
+  try { await api("/api/clipboard/files", { paths: [o.path] }); toast("Файл скопирован — вставьте его в Проводник или мессенджер (Ctrl+V)", "ok"); } catch (e) { /* toast уже показан */ }
+}
+// в окне приложения: зажали «Перетащить» — дальше тащит Windows (в Проводник, Telegram, Photoshop…)
+function nativeDragButton(o) {
+  if (!window.pywebview) return null;
+  const b = h("button", { class: "btn small", title: "Зажмите и тащите в Проводник или другую программу", draggable: "false" }, "Перетащить");
+  b.addEventListener("pointerdown", (e) => { if (e.button !== 0 || e.pointerType !== "mouse") return; e.preventDefault(); api("/api/native/drag", { path: o.path }, { quiet: true }).catch(() => {}); });
+  b.addEventListener("click", () => toast("Зажмите кнопку и, не отпуская, тащите в нужную папку", "ok"));
+  return b;
+}
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "c" || e.shiftKey || e.altKey) return;
+  const a = document.activeElement;
+  if (a && a.matches("input, textarea, select, [contenteditable]")) return;
+  if (String(window.getSelection() || "")) return;
+  const card = a && a.closest && a.closest(".hcard[data-id]");
+  const it = card ? S.history.find((x) => x.id === card.dataset.id) : null;
+  const o = it ? (it.outputs || [])[0] : S.currentOutput;
+  if (!o || !o.path) return;
+  e.preventDefault(); copyOutputFile(o);
+});
 function renderRef(mode) {
   const wrap = $("#refWrap");
   const ref = mode && mode.reference;
@@ -689,9 +806,15 @@ function renderRef(mode) {
     ref.roles.forEach((r, i) => { if (filled[i]) F.files[r] = filled[i]; else delete F.files[r]; });
     filled.forEach((tok, i) => {
       const meta = F.filesMeta[tok] || {};
-      grid.append(h("div", { class: "drop has ref-item" }, mediaThumb(tok),
+      const slot = h("div", { class: "drop has ref-item", title: "Перетащите сюда другую картинку, чтобы заменить" }, mediaThumb(tok),
         h("div", { class: "cap" }, h("span", {}, h("b", {}, `Пример ${i + 1}`), meta.name ? " · " + meta.name : ""),
-          h("button", { type: "button", class: "btn small", onclick: () => { delete F.files[ref.roles[i]]; const rest = filled.filter((_, j) => j !== i); ref.roles.forEach((r, k) => { if (rest[k]) F.files[r] = rest[k]; else delete F.files[r]; }); rerender(); } }, "Убрать"))));
+          h("button", { type: "button", class: "btn small", onclick: () => { delete F.files[ref.roles[i]]; const rest = filled.filter((_, j) => j !== i); ref.roles.forEach((r, k) => { if (rest[k]) F.files[r] = rest[k]; else delete F.files[r]; }); rerender(); } }, "Убрать")));
+      acceptDrops(slot, async (files) => {  // на заполненный слот — замена
+        const f = files[0]; if (!f) return;
+        if (f.type.startsWith("video/")) { toast("Сюда нужна картинка", "err"); return; }
+        const r = await uploadFile(f); F.files[ref.roles[i]] = r.token; rerender();
+      });
+      grid.append(slot);
     });
     if (filled.length < ref.max) {
       grid.append(dropZone({ title: filled.length ? "Добавить пример" : "Пример", required: !filled.length, multiple: ref.max - filled.length > 1, accept: "image",
@@ -709,9 +832,17 @@ function renderRef(mode) {
     const tok = role && F.files[role];
     if (tok) {
       const meta = F.filesMeta[tok] || {};
-      grid.append(h("div", { class: "drop has ref-item" }, mediaThumb(tok),
+      const slot = h("div", { class: "drop has ref-item", title: "Перетащите сюда другой файл, чтобы заменить" }, mediaThumb(tok),
         h("div", { class: "cap" }, h("span", {}, h("b", {}, choice === "none" ? "Карта" : "Пример"), meta.name ? " · " + meta.name : ""),
-          h("button", { type: "button", class: "btn small", onclick: () => { ref.roles.forEach((r) => delete F.files[r]); S.refMap = null; rerender(); } }, "Убрать"))));
+          h("button", { type: "button", class: "btn small", onclick: () => { ref.roles.forEach((r) => delete F.files[r]); S.refMap = null; rerender(); } }, "Убрать")));
+      acceptDrops(slot, async (files) => {
+        const f = files[0]; if (!f) return;
+        if (ref.accept === "image" && f.type.startsWith("video/")) { toast("Сюда нужна картинка", "err"); return; }
+        const r = await uploadFile(f); ref.roles.forEach((x) => delete F.files[x]);
+        const want = r.kind === "video" ? "control_video" : "control_image";
+        F.files[ref.roles.includes(want) ? want : ref.roles[0]] = r.token; S.refMap = null; rerender();
+      });
+      grid.append(slot);
     } else {
       grid.append(dropZone({ title: choice === "none" ? "Готовая карта" : "Фото или видео-пример", required: true, accept: ref.accept || "media",
         hint: ref.accept === "image" ? "картинка" : "видео или одна картинка",
@@ -893,6 +1024,7 @@ $("#loraBake").onclick = () => openBake({ model: F.model, variant: (curModel() |
 // ---------- прогноз ----------
 let estSeq = 0;
 const estimate = debounce(async () => {
+  if (typeof camOnFormChange === "function") camOnFormChange();
   const mode = curMode(); if (!mode) return;
   const seq = ++estSeq;
   let r;
@@ -952,6 +1084,7 @@ async function generate() {
     te_device: F.teCpu ? "cpu" : "default" };
   if (mode.is_video) { params.fps = F.fps; if (F.photo) params.photo = true; else params.seconds = F.seconds; } else params.photo = true;
   if (F.custom) { const c = (m.custom || []).find((x) => x.id === F.custom); if (c) { params.model_file = c.comfy_name; params.custom_id = c.id; } }
+  if (F.camera && F.camera.enabled) params.camera = { ...F.camera };   // текст о кадре добавит сервер при отправке
   const files = {};
   for (const [k, v] of Object.entries(F.files)) if (v) files[k] = v;
   const allowed = allowedRoles(mode);
@@ -1055,6 +1188,7 @@ function showOutput(o, hid) {
   const el = o.kind === "video" ? h("video", { src: url, controls: true, autoplay: true, loop: true, muted: true, playsinline: true })
     : h("img", { src: url, alt: "" });
   el.addEventListener("click", (e) => { if (o.kind !== "video" || e.offsetY < el.clientHeight - 50) { e.preventDefault(); openLightbox(o); } });
+  if (o.kind !== "video") makeOutputDraggable(el, o);
   st.append(el);
   $("#previewInfo").textContent = o.name;
   $$(".hcard").forEach((c) => c.classList.toggle("sel", c.dataset.id === hid));
@@ -1122,15 +1256,19 @@ function renderHistory() {
       th.append(o.kind === "video" ? h("video", { src: fileUrl(o.path) + "#t=0.1", muted: true, preload: "metadata" }) : h("img", { src: fileUrl(o.path), loading: "lazy", alt: "" }));
       th.append(h("span", { class: "kind" }, o.kind === "video" ? "видео" : "фото"));
     } else th.append(h("span", { class: "muted small" }, "файл удалён"));
+    if (o && it.exists) { makeOutputDraggable(th, o); th.title = "Перетащите в поле файла или примера — или в Проводник"; }
     const p = it.params || {};
-    g.append(h("div", { class: "hcard", dataset: { id: it.id } }, th,
+    g.append(h("div", { class: "hcard", dataset: { id: it.id }, tabindex: "-1" }, th,
       h("div", { class: "hmeta" }, h("div", { class: "pr", title: p.prompt || "" }, p.prompt || "(без промпта)"),
         h("div", {}, `${it.model_name || it.model_id} · ${p.width}×${p.height}` + (p.frames > 1 ? ` · ${p.frames} к.` : "") + ` · ${fmtDate(it.ts)}`),
         h("div", { class: "hp" }, `шаги ${p.steps ?? "—"} · CFG ${p.cfg ?? "—"} · seed ${p.seed ?? "—"}` + ((p.loras || []).length ? ` · LoRA ${p.loras.length}` : ""))),
       h("div", { class: "hact" },
         h("button", { class: "btn small", onclick: () => rerun(it), title: "Загрузить эти настройки в форму" }, "Повторить"),
         h("button", { class: "btn small", onclick: () => copyText(String(p.seed)), title: "Скопировать seed" }, "Seed"),
-        o ? h("button", { class: "btn small", onclick: () => api("/api/open", { path: o.path, select: true }) }, "Папка") : null,
+        o && it.exists ? h("button", { class: "btn small", title: "Положить в поле файла или пример текущего режима (без повторной загрузки)", onclick: () => outputToRef(o) }, "В референс ▸") : null,
+        o && it.exists ? h("button", { class: "btn small", title: "Скопировать сам файл (Ctrl+C) — вставить в Проводник или мессенджер", onclick: () => copyOutputFile(o) }, "Копировать файл") : null,
+        o && it.exists ? nativeDragButton(o) : null,
+        o ? h("button", { class: "btn small", title: "Показать в папке", onclick: () => api("/api/open", { path: o.path, select: true }) }, "Показать в папке") : null,
         o && it.exists && o.kind === "image" ? h("button", { class: "btn small", title: "Промпт с референса (JSON): описать эту картинку", onclick: () => openDescribe({ path: o.path, name: o.name }) }, "Описать") : null,
         h("button", { class: "btn small", onclick: () => delHistory(it) }, "Удалить"))));
   }
@@ -1153,17 +1291,21 @@ function rerun(it) {
   F.model = it.model_id; F.custom = "";
   if (p.model_file) { const c = (m.custom || []).find((x) => x.comfy_name === p.model_file); if (c) F.custom = c.id; }
   F.mode = it.mode_id;
-  Object.assign(F, { prompt: p.prompt || "", negative: p.negative || "", steps: p.steps || F.steps, cfg: p.cfg ?? F.cfg,
+  F.camera = p.camera ? { ...p.camera, enabled: true } : { ...(F.camera || {}), enabled: false };
+  if (typeof CAM !== "undefined" && CAM.built) { if (CAM.view) CAM.view.setState(F.camera); camBuildControls(); }
+  if (typeof camDescribe === "function") camDescribe();
+  Object.assign(F, { prompt: p.prompt_user != null ? p.prompt_user : p.prompt || "", negative: p.negative || "", steps: p.steps || F.steps, cfg: p.cfg ?? F.cfg,
     fps: p.fps || F.fps, seed: p.seed ?? 0, seedRandom: false, loras: (p.loras || []).map((l) => ({ ...l })),
     width: p.width, height: p.height, preset: "custom", teCpu: p.te_device === "cpu" });
   F.orient = p.width === p.height ? "s" : p.width > p.height ? "h" : "v";
   if (p.photo || p.frames === 1) F.photo = true; else { F.photo = false; F.seconds = p.seconds || F.seconds; }
   F.files = { ...(it.files || {}) };
-  for (const tok of Object.values(F.files)) if (!F.filesMeta[tok]) F.filesMeta[tok] = { name: tok, kind: /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i.test(tok) ? "video" : "image" };
+  for (const tok of Object.values(F.files)) if (!F.filesMeta[tok]) F.filesMeta[tok] = { name: String(tok).split("/").pop(), kind: /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i.test(tok) ? "video" : "image" };
   $("#modelSelect").value = F.model + (F.custom ? "|" + F.custom : "");
   onModelChange(false);
   $("#controls").scrollTop = 0;
-  toast("Настройки загружены, seed зафиксирован: " + F.seed, "ok");
+  writeForm();
+  toast("Настройки загружены, seed закреплён: " + F.seed + " — «Случайный» у кнопки «Создать» вернёт новый seed на каждый запуск", "ok");
 }
 
 // ====================== МОДЕЛИ ======================
@@ -1519,6 +1661,7 @@ function renderImportJobs(jobs) {
 // ====================== НАСТРОЙКИ ======================
 async function reloadSettings() { S.settings = await api("/api/settings", undefined, { quiet: true }); return S.settings; }
 async function renderSettings() {
+  if (typeof renderVoiceSettings === "function") renderVoiceSettings();
   const s = await reloadSettings();
   if (document.activeElement !== $("#setModelsDir")) $("#setModelsDir").value = s.models_dir || "";
   if (document.activeElement !== $("#setOutDir")) $("#setOutDir").value = s.output_dir || "";
@@ -1794,57 +1937,103 @@ async function boot() {
 boot();
 
 
-// ------------------------------------------------------------------ перевод промпта RU→EN прямо в поле
-const TR = { orig: {}, ours: {}, busy: false };
+// ------------------------------------------------------------------ перевод промпта в обе стороны прямо в поле
+// «На английский» — когда текст в основном русский, «На русский» — когда английский, при смеси — обе кнопки.
+// Сервер помнит сегменты: при переводе обратно неизменённые предложения/теги возвращаются ДОСЛОВНО
+// (английский не портится от «туда-обратно»), переводятся только изменённые и новые; удалённые исчезают.
 const CYR_RE = /[А-Яа-яЁёІіЇїЄєҚқҒғҮүҰұӨөҺһӘә]/;
+const TR = { busy: false, st: new Map() };
+// те же «неприкасаемые» куски, что на сервере (prompt_tr.PROTECT) — для определения языка
+const TR_PROTECT = /«[^»]*»|"[^"\n]*"|<[^<>\n]{1,200}>|\([^()\n]{1,120}:\s*-?\d+(?:\.\d+)?\)|@[\w.\-]+|\b[A-Za-z0-9]+(?:_[A-Za-z0-9()]+)+\b|\b\d+(?:girl|boy|other)s?\b|\bf\/\d+(?:\.\d+)?\b|\b\d+(?:[.,]\d+)?\s?(?:mm|cm|km|m|K|k|fps|px|MP|%|ms|s|sec|x)\b|\bISO\s?\d+\b|\b\d{3,4}p\b/g;
+function trDetect(text) {
+  let t = text || "";
+  const s = t.trim();
+  if (s.startsWith("{") || s.startsWith("[")) {
+    try { const vals = []; const walk = (x) => { if (typeof x === "string") vals.push(x); else if (x && typeof x === "object") Object.values(x).forEach(walk); }; walk(JSON.parse(s)); t = vals.join(" "); } catch (e) { /* не JSON */ }
+  }
+  t = t.replace(TR_PROTECT, " ");
+  const c = (t.match(/[А-Яа-яЁёІіЇїЄєҚқҒғҮүҰұӨөҺһӘә]/g) || []).length, l = (t.match(/[A-Za-z]/g) || []).length;
+  if (c + l === 0) return "none";
+  if (c >= 0.75 * (c + l)) return "ru";
+  if (l >= 0.75 * (c + l)) return "en";
+  return "mixed";
+}
 function setFieldText(el, text) {
   el.focus();
   el.select();
-  // execCommand сохраняет историю, поэтому Ctrl+Z тоже возвращает русский текст
+  // execCommand сохраняет историю, поэтому Ctrl+Z тоже возвращает прежний текст
   let done = false;
   try { done = document.execCommand("insertText", false, text); } catch (e) { done = false; }
   if (!done || el.value !== text) el.value = text;
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }
-async function translateField(id) {
-  const el = $("#" + id);
-  const btn = $(id === "prompt" ? "#trPrompt" : "#trNegative");
-  const undo = $(id === "prompt" ? "#undoPrompt" : "#undoNegative");
-  const text = el.value;
-  if (!CYR_RE.test(text)) { toast("В поле нет русского текста — переводить нечего"); return; }
+function trSt(el) { if (!TR.st.has(el)) TR.st.set(el, { mem: null, undo: null }); return TR.st.get(el); }
+const TR_LABEL = { "ru-en": "На английский", "en-ru": "На русский" };
+// ui: {btn, alt?, undo, status?, onDone?} — кнопки уже в разметке; подписи и видимость ставит trRefresh
+function trRefresh(el, ui) {
+  const lang = trDetect(el.value), st = trSt(el);
+  const main = lang === "en" ? "en-ru" : "ru-en";
+  ui.btn.dataset.dir = main; ui.btn.textContent = TR_LABEL[main];
+  ui.btn.title = main === "ru-en" ? "Перевести на английский прямо в поле (Ctrl+Shift+E)" : "Перевести на русский, чтобы прочитать или поправить; потом «На английский» вернёт неизменённое дословно";
+  ui.btn.disabled = TR.busy || lang === "none" || undefined;
+  if (ui.alt) { ui.alt.dataset.dir = "en-ru"; ui.alt.textContent = TR_LABEL["en-ru"]; setVisible(ui.alt, lang === "mixed"); ui.alt.disabled = TR.busy || undefined; }
+  const showUndo = !!(st.undo && el.value === st.undo.ours);
+  if (ui.undo) { setVisible(ui.undo, showUndo); if (showUndo) { ui.undo.textContent = st.undo.back; ui.undo.title = "Вернуть текст до перевода"; } }
+}
+async function trRun(el, direction, ui) {
   if (TR.busy) return;
+  const text = el.value;
+  const lang = trDetect(text);
+  if (lang === "none") { toast("В поле нечего переводить"); return; }
+  if ((direction === "ru-en" && !CYR_RE.test(text)) || (direction === "en-ru" && lang === "ru")) { toast(direction === "ru-en" ? "В поле нет русского текста — переводить нечего" : "Текст уже по-русски"); return; }
+  const st = trSt(el);
+  const pairs = st.mem && st.mem.direction !== direction ? st.mem.pairs : undefined;
   TR.busy = true;
+  const btn = ui.btn.dataset.dir === direction || !ui.alt ? ui.btn : ui.alt;
   const label = btn.textContent; btn.textContent = "Перевожу…"; btn.disabled = true;
-  const st = $("#trStatus");
-  const poll = setInterval(async () => {
+  const stEl = ui.status;
+  const poll = stEl ? setInterval(async () => {
     try {
       const s = await api("/api/translate/status", undefined, { quiet: true });
-      if (s.status === "downloading" || s.status === "loading") { st.textContent = s.message; setVisible(st, true); }
+      if (s.status === "downloading" || s.status === "loading") { stEl.textContent = s.message; setVisible(stEl, true); }
     } catch (e) { /* */ }
-  }, 700);
+  }, 700) : null;
   try {
-    const r = await api("/api/translate", { text });
+    const r = await api("/api/translate", { text, direction, pairs });
+    st.mem = { direction, pairs: r.pairs };
     if (r.changed) {
-      TR.orig[id] = text;
-      TR.ours[id] = r.text;
+      st.undo = { text, ours: r.text, back: direction === "en-ru" ? "Вернуть английский" : "Вернуть русский" };
       setFieldText(el, r.text);
-      setVisible(undo, true);
     }
+    if (ui.onDone) ui.onDone(r);
   } catch (e) { /* toast уже показан */ }
   finally {
-    clearInterval(poll); setVisible(st, false);
-    btn.textContent = label; btn.disabled = false; TR.busy = false;
-    updateLangHint();
+    if (poll) clearInterval(poll);
+    if (stEl) setVisible(stEl, false);
+    btn.textContent = label; TR.busy = false;
+    trRefresh(el, ui); updateLangHint();
   }
 }
-function undoTranslate(id) {
-  const el = $("#" + id);
-  if (TR.orig[id] === undefined) return;
-  setFieldText(el, TR.orig[id]);
-  delete TR.orig[id]; delete TR.ours[id];
-  setVisible($(id === "prompt" ? "#undoPrompt" : "#undoNegative"), false);
-  updateLangHint();
+function trUndo(el, ui) {
+  const st = trSt(el); if (!st.undo) return;
+  setFieldText(el, st.undo.text);
+  st.undo = null; st.mem = null;
+  trRefresh(el, ui); updateLangHint();
 }
+function trBind(el, ui) {
+  ui.btn.onclick = () => trRun(el, ui.btn.dataset.dir || "ru-en", ui);
+  if (ui.alt) ui.alt.onclick = () => trRun(el, "en-ru", ui);
+  if (ui.undo) ui.undo.onclick = () => trUndo(el, ui);
+  el.addEventListener("input", () => trRefresh(el, ui));
+  el._trUi = ui;
+  trRefresh(el, ui);
+  return ui;
+}
+const TR_UI = {
+  prompt: trBind($("#prompt"), { btn: $("#trPrompt"), alt: $("#trPromptAlt"), undo: $("#undoPrompt"), status: $("#trStatus") }),
+  negative: trBind($("#negative"), { btn: $("#trNegative"), alt: $("#trNegativeAlt"), undo: $("#undoNegative"), status: $("#trStatus") }),
+};
+function translateField(id) { return trRun($("#" + id), "ru-en", TR_UI[id]); }
 function updateLangHint() {
   updateNsfwHint();
   const hint = $("#langHint");
@@ -1865,27 +2054,14 @@ function updateLangHint() {
     setVisible(hint, true);
   } else setVisible(hint, false);
 }
-for (const id of ["prompt", "negative"]) {
-  const el = $("#" + id);
-  el.addEventListener("input", () => {
-    // пользователь сам правит переведённый текст — кнопка «Вернуть русский» остаётся, пока текст не изменён
-    if (TR.ours[id] !== undefined && el.value !== TR.ours[id]) {
-      setVisible($(id === "prompt" ? "#undoPrompt" : "#undoNegative"), false);
-      delete TR.orig[id]; delete TR.ours[id];
-    }
-    updateLangHint();
-  });
-}
-$("#trPrompt").onclick = () => translateField("prompt");
-$("#trNegative").onclick = () => translateField("negative");
-$("#undoPrompt").onclick = () => undoTranslate("prompt");
-$("#undoNegative").onclick = () => undoTranslate("negative");
+for (const id of ["prompt", "negative"]) $("#" + id).addEventListener("input", updateLangHint);
 $("#modelSelect").addEventListener("change", updateLangHint);
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === "KeyE")) {
+    const a = document.activeElement;
+    const el = a && a._trUi ? a : $("#prompt");
     e.preventDefault();
-    const id = document.activeElement && document.activeElement.id === "negative" ? "negative" : "prompt";
-    translateField(id);
+    trRun(el, el._trUi.btn.dataset.dir || "ru-en", el._trUi);
   }
 });
 setTimeout(updateLangHint, 500);
@@ -2217,7 +2393,8 @@ function genInfoRows(it) {
 }
 function genInfoText(it) {
   const p = it.params || {};
-  const lines = [`Промпт: ${p.prompt || ""}`];
+  const lines = [`Промпт: ${(p.prompt_user != null ? p.prompt_user : p.prompt) || ""}`];
+  if (p.camera_clause) lines.push(`Камера: ${p.camera_clause}`, `Итоговый промпт: ${p.prompt}`);
   if (p.negative) lines.push(`Негатив: ${p.negative}`);
   for (const [k, v] of genInfoRows(it)) lines.push(`${k}: ${v}`);
   for (const l of p.loras || []) lines.push(`LoRA: ${l.file} (${l.strength})`);
@@ -2229,7 +2406,11 @@ function renderGenInfo(hid) {
   box.innerHTML = "";
   if (!it) { setVisible(box, false); return; }
   const p = it.params || {};
-  box.append(h("div", {}, h("b", { class: "muted small" }, "Промпт"), h("div", { class: "gi-prompt" }, p.prompt || "(без промпта)")));
+  box.append(h("div", {}, h("b", { class: "muted small" }, "Промпт"), h("div", { class: "gi-prompt" }, (p.prompt_user != null ? p.prompt_user : p.prompt) || "(без промпта)")));
+  if (p.camera_clause) {
+    box.append(h("div", {}, h("b", { class: "muted small" }, "Камера"), h("div", { class: "gi-prompt" }, p.camera_clause)));
+    box.append(h("div", {}, h("b", { class: "muted small" }, "Итоговый промпт (отправлен модели)"), h("div", { class: "gi-prompt muted" }, p.prompt)));
+  }
   if (p.negative) box.append(h("div", {}, h("b", { class: "muted small" }, "Негативный промпт"), h("div", { class: "gi-neg" }, p.negative)));
   box.append(h("div", { class: "gi-grid" }, genInfoRows(it).map(([k, v]) => h("div", {}, h("b", {}, k), String(v)))));
   if ((p.loras || []).length) box.append(h("div", {}, h("b", { class: "muted small" }, "LoRA"), h("div", {}, p.loras.map((l) => {
@@ -2584,7 +2765,11 @@ function dsRender() {
         h("button", { class: "btn small", onclick: () => { DS.token = null; DS.path = null; DS.name = ""; dsRender(); } }, "Заменить картинку")));
   } else {
     refBox.append(dropZone({ title: "Фото-референс", hint: "PNG, JPG, WEBP", accept: "image", required: true,
-      onFiles: async (files) => { const r = await uploadFile(files[0]); DS.token = r.token; DS.path = null; DS.name = r.name; dsRender(); } }));
+      onFiles: async (files) => {
+        const f = files[0];
+        if (f.gsOut) { DS.path = f.gsOut.path; DS.token = null; DS.name = f.gsOut.name; dsRender(); return; }
+        const r = await uploadFile(f); DS.token = r.token; DS.path = null; DS.name = r.name; dsRender();
+      } }));
   }
   body.append(h("div", { class: "field" }, h("label", {}, "Референс"), refBox));
 
@@ -2760,6 +2945,38 @@ async function dsStartJob(path, body, what) {
   dsRender(); describeLive(S.job);
   return r;
 }
+// «По-русски» у пункта: быстрый перевод значений переводчиком (Opus-MT, ключи не трогаются);
+// «Пересказ моделью» — прежний вариант: Qwen пишет связный русский пересказ всех пунктов версии (медленнее)
+DS.mt = {};
+function dsMtLines(v, path, out) {
+  if (typeof v === "string") out.push([path, v]);
+  else if (Array.isArray(v)) v.forEach((x) => dsMtLines(x, path, out));
+  else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) dsMtLines(x, path ? path + " · " + k.replace(/_/g, " ") : k.replace(/_/g, " "), out);
+  return out;
+}
+async function dsMtGloss(key, value) {
+  const src = JSON.stringify(value);
+  const c = DS.mt[key];
+  if (c && c.src === src && (c.text || c.busy)) { dsRender(); return; }
+  DS.mt[key] = { src, busy: true };
+  dsRender();
+  try {
+    const r = await api("/api/translate", { text: JSON.stringify({ v: value }), direction: "en-ru" });
+    DS.mt[key] = { src, text: dsMtLines(JSON.parse(r.text).v, "", []) };
+  } catch (e) { DS.mt[key] = { src, error: true }; }
+  dsRender();
+}
+function dsGlossBox(key, value, cur, gl) {
+  const c = DS.mt[key];
+  const box = h("div", { class: "dsrow-gloss small" });
+  if (!c || c.busy) box.append(h("div", { class: "muted" }, "Перевожу…"));
+  else if (c.error) box.append(h("div", { class: "muted" }, "Переводчик недоступен — попробуйте «Пересказ моделью»"));
+  else if (c.text) c.text.forEach(([p, t]) => box.append(h("div", {}, p ? h("span", { class: "muted" }, p + ": ") : null, t)));
+  if (gl) box.append(h("div", { class: "dsrow-llm" }, h("span", { class: "muted" }, "Пересказ моделью: "), gl));
+  else box.append(h("button", { class: "btn small", disabled: dsBusy() || undefined, title: "Связный русский пересказ всех пунктов этой версии моделью описания (медленнее, по смыслу, а не дословно)",
+    onclick: () => dsStartJob("/api/describe/gloss", { id: DS.result.id }, "Пересказ") }, cur.gloss ? "Пересказ моделью: —" : "Пересказ моделью"));
+  return box;
+}
 function dsFragment(key, value) {
   return JSON.stringify({ [key]: value }, null, 2).slice(2, -2).split("\n").map((l) => l.replace(/^ {2}/, "")).join("\n").trim();
 }
@@ -2786,12 +3003,11 @@ function dsRow(key, value, cur, secs) {
     h("div", { class: "row gap wrap dsrow-btns" },
       h("button", { class: "btn small", onclick: () => copyText(dsFragment(key, value), "пункт «" + sec.title + "»") }, "Копировать"),
       sec.locked ? null : h("button", { class: "btn small", onclick: () => dsVersion("remove", { key }) }, "Убрать пункт"),
-      h("label", { class: "check small" }, h("input", { type: "checkbox", checked: DS.glossOn[key] || undefined, onchange: async (e) => {
+      h("label", { class: "check small" }, h("input", { type: "checkbox", checked: DS.glossOn[key] || undefined, onchange: (e) => {
         DS.glossOn[key] = e.target.checked;
-        if (e.target.checked && !cur.gloss && !dsBusy()) await dsStartJob("/api/describe/gloss", { id: DS.result.id }, "Перевод");
-        else dsRender();
+        if (e.target.checked) dsMtGloss(key, value); else dsRender();
       } }), "По-русски")),
-    DS.glossOn[key] ? h("div", { class: "dsrow-gloss small" }, gl || (cur.gloss ? "—" : "Перевожу… (модель пишет русский пересказ всех пунктов этой версии)")) : null);
+    DS.glossOn[key] ? dsGlossBox(key, value, cur, gl) : null);
   const right = h("div", { class: "dsrow-r" });
   const err = h("div", { class: "note err hidden" });
   if (DS.rowEdit === key) {
@@ -2824,8 +3040,10 @@ function dsRow(key, value, cur, secs) {
   ask.addEventListener("input", () => { DS.rowAsk[key] = ask.value; });
   ask.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); dsApplyEdit(key); } });
   DS.refs.rowlive[key] = h("div", { class: "desc-live hidden" });
-  const aiRow = h("div", { class: "dsrow-ai" }, ask,
+  const askMic = h("span", {});
+  const aiRow = h("div", { class: "dsrow-ai" }, ask, askMic,
     h("button", { class: "btn small ds-apply", disabled: (!(DS.info || {}).installed || dsBusy()) || undefined, onclick: () => dsApplyEdit(key) }, "Применить"));
+  attachMic(ask, askMic);
   return h("div", { class: "dsrow" + (changedHere ? " chg" : ""), dataset: { key } }, left, h("div", { class: "dsrow-rc" }, right, aiRow, DS.refs.rowlive[key]));
 }
 
@@ -2868,12 +3086,14 @@ function dsRenderResult() {
     DS.refs.enote = h("div", {});
     if (DS.editNote) DS.refs.enote.append(h("div", { class: "note warn" }, DS.editNote));
     DS.refs.elive = h("div", { class: "desc-live hidden" });
-    out.append(h("div", { class: "field desc-edit" }, h("label", {}, "Изменить всё"), ta,
+    const allMic = h("span", {});
+    out.append(h("div", { class: "field desc-edit" }, h("div", { class: "lblrow" }, h("label", {}, "Изменить всё"), allMic), ta,
       h("div", { class: "row gap wrap desc-run" },
         h("button", { class: "btn primary ds-apply", id: "descApply", disabled: (!(DS.info || {}).installed || dsBusy()) || undefined, onclick: () => dsApplyEdit(), title: "Ctrl+Enter" }, "Применить"),
         h("span", { class: "muted small" }, !(DS.info || {}).installed ? "Сначала скачайте модель" : (est.seconds ? `≈ ${fmtDur(est.seconds, false)} на правку` : "") + (busyOther ? " · начнётся после текущей работы" : "")),
         h("label", { class: "check small desc-full" }, h("input", { type: "checkbox", checked: DS.fullJson || undefined, onchange: (e) => { DS.fullJson = e.target.checked; DS.editing = false; dsRender(); } }), "Весь JSON")),
       DS.refs.enote, DS.refs.elive));
+    attachMic(ta, allMic);
   }
   // --- пункты (строки) или весь JSON
   if (!cur || DS.fullJson) {
@@ -2926,9 +3146,23 @@ function dsRenderResult() {
     }
   }
   const setPrompt = (v) => { const el = $("#prompt"); el.value = v; F.prompt = v; el.dispatchEvent(new Event("input")); saveUi(); };
+  // включена «Камера», а в JSON есть кадр/ракурс/объектив — спросить, чья камера (по умолчанию — панель)
+  const CAM_KEYS = ["framing", "camera_angle", "lens"];
+  const guard = (fn) => {
+    let obj = null; try { obj = JSON.parse(dsText()); } catch (e) { /* не JSON */ }
+    const clash = obj && F.camera && F.camera.enabled ? CAM_KEYS.filter((k) => k in obj) : [];
+    if (!clash.length) { fn(dsText()); return; }
+    const box = h("div", { class: "note warn desc-camq" }, h("div", {}, h("b", {}, "Камера из JSON или из панели?"),
+      ` В описании есть пункты о камере (${clash.join(", ")}), а на «Создать» включена панель «Камера».`),
+      h("div", { class: "row gap wrap mt" },
+        h("button", { class: "btn small primary", onclick: () => { const o = { ...obj }; clash.forEach((k) => delete o[k]); fn(JSON.stringify(o, null, 2)); } }, "Из панели (убрать из JSON)"),
+        h("button", { class: "btn small", onclick: () => { F.camera.enabled = false; camChanged(); if (CAM.built) camBuildControls(); fn(dsText()); } }, "Из JSON (выключить панель)")));
+    const old = out.querySelector(".desc-camq"); if (old) old.remove();
+    out.querySelector(".desc-acts").before(box);
+  };
   out.append(h("div", { class: "row gap wrap desc-acts" },
-    h("button", { class: "btn primary", onclick: () => { setPrompt(dsText()); closeModal(true); switchTab("create"); toast("Описание вставлено в промпт", "ok"); } }, "Вставить в промпт"),
-    h("button", { class: "btn", onclick: () => { const c = $("#prompt").value.trim(); setPrompt(c ? c + "\n\n" + dsText() : dsText()); closeModal(true); switchTab("create"); toast("Описание добавлено к промпту", "ok"); } }, "Добавить к промпту"),
+    h("button", { class: "btn primary", onclick: () => guard((t) => { setPrompt(t); closeModal(true); switchTab("create"); toast("Описание вставлено в промпт", "ok"); }) }, "Вставить в промпт"),
+    h("button", { class: "btn", onclick: () => guard((t) => { const c = $("#prompt").value.trim(); setPrompt(c ? c + "\n\n" + t : t); closeModal(true); switchTab("create"); toast("Описание добавлено к промпту", "ok"); }) }, "Добавить к промпту"),
     h("button", { class: "btn", onclick: () => copyText(dsText(), "описание (JSON)") }, "Копировать"),
     h("button", { class: "btn", onclick: async () => { try { const s2 = await api("/api/describe/save", { text: dsText(), name: DS.name || "reference", open: true }); toast("Сохранено: " + s2.path, "ok"); } catch (e) { /* */ } } }, "Сохранить .json"),
     h("button", { class: "btn", disabled: dsBusy() || undefined, onclick: dsStart }, "Ещё раз (с фото)")));
@@ -2994,7 +3228,9 @@ function enhRender() {
   const ta = h("textarea", { rows: 3, placeholder: "Короткая идея по-русски или по-английски, например: «девушка в красном платье на крыше вечером, ветер»" });
   ta.value = ES.idea;
   ta.addEventListener("input", () => { ES.idea = ta.value; });
-  body.append(h("div", { class: "field" }, h("label", {}, "Идея"), ta));
+  const ideaMic = h("span", {});
+  body.append(h("div", { class: "field" }, h("div", { class: "lblrow" }, h("label", {}, "Идея"), ideaMic), ta));
+  attachMic(ta, ideaMic);
   const img = !ES.res ? enhImageToken() : null;
   if (img) body.append(h("label", { class: "check" }, h("input", { type: "checkbox", checked: ES.useImage || undefined, onchange: (e) => { ES.useImage = e.target.checked; } }),
     h("img", { class: "enh-thumb", src: "/api/input/" + encodeURIComponent(img), alt: "" }), "Учесть картинку из режима"));
@@ -3011,7 +3247,7 @@ async function enhStart() {
   if (!ES.idea.trim()) { toast("Напишите идею", "err"); return; }
   const img = enhImageToken();
   let r;
-  try { r = await api("/api/enhance/start", { idea: ES.idea, model_id: F.model, mode_id: F.mode, image: img || "", use_image: !!(img && ES.useImage) }); } catch (e) { return; }
+  try { r = await api("/api/enhance/start", { idea: ES.idea, model_id: F.model, mode_id: F.mode, image: img || "", use_image: !!(img && ES.useImage), camera_on: !!(F.camera && F.camera.enabled) }); } catch (e) { return; }
   ES.res = null;
   if (r && r.queued) { toast(`В очереди: №${r.position}. Начнётся само после текущей работы.`, "ok"); ES.jobId = "queued"; }
   else if (r) ES.jobId = r.id;
@@ -3068,10 +3304,16 @@ function enhRenderResult() {
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 4, 700) + "px"; };
   ta.addEventListener("input", grow);
   // ручная правка — новая версия «вручную» без перерисовки (чтобы не «съесть» нажатие кнопки под полем)
-  ta.addEventListener("blur", () => { const t = ta.value.trim(); if (t && t !== (enhCur() || {}).prompt) enhVersion("manual", { text: t }, false); });
+  // пока текст переведён на русский (читать/править), новая версия не создаётся — только после «На английский»
+  ta.addEventListener("blur", () => { const t = ta.value.trim(); if (t && t !== (enhCur() || {}).prompt && trDetect(t) !== "ru" && trDetect(t) !== "mixed") enhVersion("manual", { text: t }, false); });
   setTimeout(grow, 0);
+  const trB = h("button", { type: "button", class: "btn small" }, "На русский"), trA = h("button", { type: "button", class: "btn small hidden" }, "На русский");
+  const trU = h("button", { type: "button", class: "btn small hidden" }, "Вернуть английский");
   out.append(h("div", { class: "lblrow" }, h("label", {}, "Промпт (английский) — можно править"),
-    h("span", { class: "muted small" }, `${(v.prompt.match(/\S+/g) || []).length} слов · ${r.style.model_name}`)), ta);
+    h("span", { class: "muted small" }, `${(v.prompt.match(/\S+/g) || []).length} слов · ${r.style.model_name}`)), ta,
+    h("div", { class: "row gap wrap trbtns enh-tr" }, trB, trA, trU,
+      h("span", { class: "muted small" }, "Переведите, поправьте по-русски и верните — неизменённое останется дословно")));
+  trBind(ta, { btn: trB, alt: trA, undo: trU, onDone: () => { grow(); const t = ta.value.trim(); if (trDetect(t) === "en" && t !== (enhCur() || {}).prompt) enhVersion("manual", { text: t }, false); } });
   // --- что проверено
   const list = h("ul", { class: "enh-checks" });
   if (v.check_parsed === false) list.append(h("li", { class: "warn" }, "Проверка моделью не удалась — показан черновик без исправлений"));
@@ -3089,9 +3331,11 @@ function enhRenderResult() {
   ed.value = ES.editText || "";
   ed.addEventListener("input", () => { ES.editText = ed.value; });
   ed.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (ES.editText.trim()) enhAgain(ES.editText); } });
-  out.append(h("div", { class: "field desc-edit" }, h("label", {}, "Изменить словами"), ed,
+  const edMic = h("span", {});
+  out.append(h("div", { class: "field desc-edit" }, h("div", { class: "lblrow" }, h("label", {}, "Изменить словами"), edMic), ed,
     h("div", { class: "row gap wrap desc-run" },
       h("button", { class: "btn primary ds-apply", disabled: (!ES.info.installed || enhBusy()) || undefined, onclick: () => { if (ES.editText.trim()) enhAgain(ES.editText); else toast("Напишите, что изменить", "err"); }, title: "Ctrl+Enter" }, "Применить"))));
+  attachMic(ed, edMic);
   const setPrompt = (t) => { const el = $("#prompt"); el.value = t; F.prompt = t; el.dispatchEvent(new Event("input")); saveUi(); };
   const txt = () => ta.value.trim() || v.prompt;
   out.append(h("div", { class: "row gap wrap desc-acts" },
@@ -3099,4 +3343,327 @@ function enhRenderResult() {
     h("button", { class: "btn", onclick: () => { const c = $("#prompt").value.trim(); setPrompt(c ? c + "\n\n" + txt() : txt()); closeModal(true); switchTab("create"); toast("Добавлено к промпту", "ok"); } }, "Добавить к промпту"),
     h("button", { class: "btn", onclick: () => copyText(txt(), "промпт") }, "Копировать"),
     h("button", { class: "btn ds-apply", disabled: enhBusy() || undefined, onclick: () => enhAgain("") }, "Ещё вариант")));
+}
+
+
+// ====================== «Камера» ======================
+// 3D-выбор камеры: в поле промпта остаётся только описание, текст о кадре сервер добавит при отправке.
+// Хранится только текущая камера (F.camera) — пробные положения не накапливаются.
+const CAM = { info: null, view: null, desc: null, built: false, refs: {}, peek: false, descSeq: 0 };
+function camAspect() { return (F.width && F.height) ? F.width / F.height : 1.5; }
+function camIsVideo() { const m = curModel(), md = curMode(); return !!(m && m.kind === "video" && md && md.is_video && !F.photo); }
+function camLocked() { return !!(CAM.desc && CAM.desc.target && CAM.desc.target.image_conditioned); }
+async function camInit() {
+  try { CAM.info = await api("/api/camera/info", undefined, { quiet: true }); } catch (e) { return; }
+  if (!F.camera || typeof F.camera !== "object") F.camera = { ...CAM.info.default };
+  camDescribe();
+  $("#camWrap").addEventListener("toggle", () => { if ($("#camWrap").open) camBuild(); });
+}
+const camDescribe = debounce(async () => {
+  if (!CAM.info) return;
+  const seq = ++CAM.descSeq;
+  let d;
+  try { d = await api("/api/camera/describe", { camera: F.camera, model_id: F.model, mode_id: F.mode, width: F.width, height: F.height }, { quiet: true }); } catch (e) { return; }
+  if (seq !== CAM.descSeq) return;
+  CAM.desc = d;
+  camRenderCaption();
+  if (CAM.built) camRenderDyn();
+}, 120);
+function camChanged(save = true) { camDescribe(); if (save) saveUi(); }
+function camRenderCaption() {
+  const cap = $("#camCaption"), on = F.camera && F.camera.enabled, d = CAM.desc;
+  $("#camSum").textContent = on && d ? "· " + d.caption : on ? "" : "· выключена";
+  cap.innerHTML = "";
+  setVisible(cap, !!(on && d));
+  if (!on || !d) return;
+  cap.append(h("span", { class: "cam-cap-t" }, "Камера: " + (d.caption || "только движение")),
+    h("button", { type: "button", class: "btn small", onclick: () => { F.camera.enabled = false; camChanged(); if (CAM.built) camBuildControls(); } }, "Выкл"),
+    h("button", { type: "button", class: "btn small", onclick: () => { CAM.peek = !CAM.peek; camRenderCaption(); } }, CAM.peek ? "Скрыть текст" : "Показать текст"));
+  if (CAM.peek) cap.append(h("div", { class: "cam-peek" }, h("div", { class: "muted small" }, "Будет добавлено к промпту при отправке:"), h("code", {}, d.clause || "—")));
+}
+function camBuild() {
+  if (CAM.built || !CAM.info) return;
+  if (!window.GSCam3D) { window.addEventListener("gscam3d-ready", camBuild, { once: true }); return; }
+  const box = $("#camPanel"); box.innerHTML = "";
+  CAM.refs.orbit = h("div", { class: "cam-view", title: "Тяните — облёт; колесо или щипок — расстояние; правая кнопка, Shift или два пальца вверх-вниз — высота" });
+  CAM.refs.pipCap = h("div", { class: "cam-pip-cap" });
+  CAM.refs.pip = h("div", { class: "cam-pip" }, h("div", { class: "cam-thirds" }), CAM.refs.pipCap);
+  CAM.refs.controls = h("div", { class: "cam-controls" });
+  box.append(h("div", { class: "cam-views" }, CAM.refs.orbit,
+    h("div", { class: "cam-pip-wrap" }, h("div", { class: "muted small" }, "Что видит камера"), CAM.refs.pip)),
+    h("div", { class: "cam-legend muted small" }, h("span", { class: "lg-item" }, h("span", { class: "lg-arrow" }), "куда смотрит объект"),
+      h("span", { class: "lg-item" }, h("span", { class: "lg-cone" }), "что попадает в кадр (от камеры)")),
+    CAM.refs.controls);
+  try {
+    CAM.view = window.GSCam3D.create({ orbitEl: CAM.refs.orbit, pipEl: CAM.refs.pip, subjects: CAM.info.subjects,
+      onChange: (st) => { Object.assign(F.camera, { az: st.az, el: st.el, dist: st.dist, focal: st.focal, roll: st.roll }); camSyncSliders(); camChanged(); } });
+  } catch (e) {
+    box.innerHTML = ""; box.append(h("div", { class: "note warn" }, "3D-просмотр недоступен на этом компьютере (WebGL выключен). Камеру можно задать кнопками и ползунками ниже."));
+    box.append(CAM.refs.controls); CAM.view = null;
+  }
+  CAM.built = true;
+  if (CAM.view) { CAM.view.setAspect(camAspect()); CAM.view.setState(F.camera); }
+  camBuildControls();
+}
+function camSet(patch, animate) {
+  Object.assign(F.camera, patch);
+  if (CAM.view) { if (animate) CAM.view.animateTo({ ...F.camera }); else CAM.view.setState(F.camera); }
+  camSyncSliders(); camChanged();
+}
+async function camPreset(kind, value) {
+  let st;
+  try { st = await api("/api/camera/preset", { camera: F.camera, kind, value, model_id: F.model, mode_id: F.mode, width: F.width, height: F.height }); } catch (e) { return; }
+  const keep = { enabled: F.camera.enabled, move: F.camera.move, start: F.camera.start, end: F.camera.end };
+  Object.assign(F.camera, st, keep);   // тот же объект: обработчики панели держат ссылку на него
+  if (CAM.view) CAM.view.animateTo({ ...F.camera });
+  camSyncSliders(); camChanged();
+}
+const CAM_SLIDERS = [
+  ["az", "Азимут (сторона)", -180, 180, 1, (v) => `${Math.round(v)}°`],
+  ["el", "Угол (подъём камеры)", -89, 89, 1, (v) => `${Math.round(v)}°`],
+  ["height", "Высота камеры", 0, 30, 0.01, (v) => `${v.toFixed(2)} м`],
+  ["dist", "Расстояние", 0.2, 80, 0.01, (v) => `${v < 10 ? v.toFixed(2) : v.toFixed(1)} м`],
+  ["focal", "Фокусное расстояние", 14, 200, 1, (v) => `${Math.round(v)} мм`],
+  ["roll", "Голландский угол (наклон)", -45, 45, 1, (v) => `${Math.round(v)}°`],
+];
+function camTargetY() { const sub = CAM.info.subjects[F.camera.subject]; return (sub && sub.targets[F.camera.target]) || 0.9; }
+function camHeight() { return camTargetY() + F.camera.dist * Math.sin(F.camera.el * Math.PI / 180); }
+function camSyncSliders() {
+  for (const [k, , , , , fmt] of CAM_SLIDERS) {
+    const r = CAM.refs["s_" + k]; if (!r) continue;
+    let v = k === "height" ? camHeight() : F.camera[k];
+    if (k === "dist") r.input.value = Math.log(Math.max(0.2, v)); else r.input.value = v;
+    r.val.textContent = fmt(v);
+  }
+}
+function camChip(label, on, onclick, title) { return h("button", { type: "button", class: "chipbtn" + (on ? " on" : ""), onclick, title }, label); }
+function camBuildControls() {
+  const c = CAM.refs.controls; if (!c) return;
+  c.innerHTML = "";
+  const info = CAM.info, cam = F.camera, video = camIsVideo(), locked = camLocked();
+  c.append(h("div", { class: "row gap wrap" },
+    h("label", { class: "check" }, h("input", { type: "checkbox", id: "camEnabled", checked: cam.enabled || undefined, onchange: (e) => { cam.enabled = e.target.checked; camChanged(); } }), "Учитывать камеру"),
+    h("span", { class: "muted small" }, "Текст о кадре добавится к промпту только при отправке")));
+  if (locked) c.append(h("div", { class: "note" }, "В этом режиме кадр задаёт картинка (стартовый кадр / пример): крупность и ракурс не меняются, учитывается только движение камеры."));
+  const fixed = h("div", { class: "cam-fixed" + (locked ? " cam-locked" : "") });
+  fixed.append(h("div", { class: "cam-group" }, h("div", { class: "cam-gt" }, "Что в кадре"), h("div", { class: "chips-row" },
+    Object.entries(info.subjects).map(([k, v]) => camChip(v.title, cam.subject === k, () => {
+      const t = Object.keys(info.subjects[k].targets).includes(cam.target) ? cam.target : "center";
+      cam.subject = k; cam.target = t; if (CAM.view) CAM.view.setState(cam); camBuildControls(); camChanged();
+    })))));
+  const groups = [["Крупность", "shot", info.shots], ["Ракурс", "angle", info.angles], ["Сторона", "side", info.sides.filter((x) => x[0] !== "ots" || cam.subject === "two")],
+    ["Объектив", "lens", info.lenses.map((l) => [String(l), l + " мм"])]];
+  for (const [title, kind, list] of groups) {
+    fixed.append(h("div", { class: "cam-group" }, h("div", { class: "cam-gt" }, title), h("div", { class: "chips-row" },
+      list.map(([id, t]) => camChip(t, false, () => camPreset(kind, id))))));
+  }
+  const sl = h("div", { class: "cam-sliders" });
+  for (const [k, label, min, max, step, fmt] of CAM_SLIDERS) {
+    const isLog = k === "dist";
+    const input = h("input", { type: "range", min: isLog ? Math.log(min) : min, max: isLog ? Math.log(max) : max, step: isLog ? 0.01 : step });
+    const val = h("span", { class: "cam-val" });
+    input.addEventListener("input", () => {
+      let v = isLog ? Math.exp(+input.value) : +input.value;
+      if (k === "height") {
+        const ty = camTargetY(), el0 = cam.el * Math.PI / 180, horiz = Math.max(0.05, cam.dist * Math.cos(el0)), hh = Math.max(0.02, v) - ty;
+        cam.dist = Math.hypot(horiz, hh); cam.el = Math.atan2(hh, horiz) * 180 / Math.PI;
+      } else cam[k] = v;
+      if (CAM.view) CAM.view.setState(cam);
+      camSyncSliders(); camChanged();
+    });
+    CAM.refs["s_" + k] = { input, val };
+    sl.append(h("label", { class: "cam-slider" }, h("span", { class: "cam-sl-t" }, label, val), input));
+  }
+  const tsel = h("select", { onchange: (e) => camSet({ target: e.target.value }) },
+    Object.keys(info.subjects[cam.subject].targets).map((t) => h("option", { value: t, selected: cam.target === t || undefined }, info.target_titles[t] || t)));
+  const asel = h("select", { onchange: (e) => camSet({ aperture: e.target.value ? +e.target.value : null }) },
+    [["", "не указывать"], ["1.4", "f/1.4"], ["2", "f/2"], ["2.8", "f/2.8"], ["4", "f/4"], ["5.6", "f/5.6"], ["8", "f/8"], ["11", "f/11"]]
+      .map(([v, t]) => h("option", { value: v, selected: String(cam.aperture || "") === v || undefined }, t)));
+  sl.append(h("label", { class: "cam-slider" }, h("span", { class: "cam-sl-t" }, "Точка наводки"), tsel),
+    h("label", { class: "cam-slider" }, h("span", { class: "cam-sl-t" }, "Диафрагма (глубина резкости)"), asel));
+  fixed.append(sl);
+  c.append(fixed);
+  if (video) {
+    const mv = cam.move || (cam.move = { type: "static", amount: 0.5 });
+    const amount = h("input", { type: "range", min: 0.05, max: 1, step: 0.05, value: mv.amount, oninput: (e) => { mv.amount = +e.target.value; amountVal.textContent = Math.round(mv.amount * 100) + "%"; camChanged(); } });
+    const amountVal = h("span", { class: "cam-val" }, Math.round(mv.amount * 100) + "%");
+    c.append(h("div", { class: "cam-group cam-video" }, h("div", { class: "cam-gt" }, "Движение камеры (видео)"),
+      h("div", { class: "chips-row" }, info.moves.map(([id, t]) => camChip(t, mv.type === id, () => { mv.type = id; if (id !== "custom") cam.end = null; camBuildControls(); camChanged(); }))),
+      h("label", { class: "cam-slider" }, h("span", { class: "cam-sl-t" }, "Сила движения", amountVal), amount),
+      h("div", { class: "row gap wrap" },
+        h("button", { type: "button", class: "btn small", title: "Текущее положение камеры — начало кадра", onclick: () => { cam.start = { az: cam.az, el: cam.el, dist: cam.dist, focal: cam.focal, roll: cam.roll, target: cam.target }; toast("Начало запомнено", "ok"); camChanged(); } }, "Задать начало"),
+        h("button", { type: "button", class: "btn small", title: "Текущее положение — конец кадра; камера вернётся к началу", onclick: () => {
+          cam.end = { az: cam.az, el: cam.el, dist: cam.dist, focal: cam.focal, roll: cam.roll, target: cam.target };
+          mv.type = "custom"; const st = cam.start || cam.end; Object.assign(cam, { az: st.az, el: st.el, dist: st.dist, focal: st.focal, roll: st.roll });
+          if (CAM.view) CAM.view.animateTo({ ...cam }); camBuildControls(); camChanged();
+        } }, "Задать конец"),
+        h("button", { type: "button", class: "btn small primary", id: "camPlay", onclick: camPlay }, "▶ Проиграть"))));
+  }
+  c.append(h("div", { class: "row gap wrap mt" },
+    h("button", { type: "button", class: "btn small", onclick: () => { const en = cam.enabled; for (const k of Object.keys(cam)) delete cam[k]; Object.assign(cam, { ...info.default, enabled: en }); if (CAM.view) CAM.view.animateTo({ ...F.camera }); camBuildControls(); camChanged(); } }, "Сбросить"),
+    h("button", { type: "button", class: "btn small", onclick: () => {
+      const it = (S.history || []).find((x) => x.params && x.params.camera);
+      if (!it) { toast("В последних работах камера не задавалась", "err"); return; }
+      for (const k of Object.keys(cam)) delete cam[k]; Object.assign(cam, { ...it.params.camera, enabled: true });
+      if (CAM.view) CAM.view.animateTo({ ...F.camera }); camBuildControls(); camChanged();
+    } }, "Как на последней генерации")));
+  camSyncSliders();
+  camRenderDyn();
+}
+function camRenderDyn() {
+  const d = CAM.desc; if (!d || !CAM.refs.pipCap) return;
+  CAM.refs.pipCap.textContent = d.caption || "";
+  if (CAM.view) CAM.view.setAspect(camAspect());
+  const locked = camLocked(), fx = CAM.refs.controls && CAM.refs.controls.querySelector(".cam-fixed");
+  if (fx) fx.classList.toggle("cam-locked", locked);
+}
+function camPlay() {
+  if (!CAM.view || !CAM.desc) return;
+  const cam = F.camera, mv = cam.move || {}, secs = Math.max(1, +F.seconds || 3);
+  const start = { az: cam.az, el: cam.el, dist: cam.dist, focal: cam.focal, roll: cam.roll };
+  const done = () => { CAM.view.setState(cam); };
+  if (["pan_left", "pan_right", "tilt_up", "tilt_down", "truck_left", "truck_right"].includes(mv.type)) CAM.view.panPreview(mv.type, mv.amount, secs, done);
+  else CAM.view.playMove(start, CAM.desc.end_pose || start, secs, done, mv.type === "handheld");
+}
+// режим/модель/размер меняются — подпись и блок видео пересчитываются
+function camOnFormChange() {
+  if (!CAM.info) return;
+  camDescribe();
+  if (CAM.built) { const v = camIsVideo(); if (v !== CAM.lastVideo) { CAM.lastVideo = v; camBuildControls(); } if (CAM.view) CAM.view.setAspect(camAspect()); }
+}
+camInit();
+
+
+// ====================== «Голосовой ввод» ======================
+// Запись в странице (getUserMedia → PCM → WAV 16 кГц моно) → /api/voice/transcribe (Whisper на процессоре) →
+// вставка у курсора через execCommand("insertText") — работает Ctrl+Z, поле не заменяется. Web Speech API не нужен.
+const VOICE = { st: null, active: null };
+async function voiceLoadStatus() { try { VOICE.st = await api("/api/voice/status", undefined, { quiet: true }); } catch (e) { /* */ } return VOICE.st; }
+function micErrorText(e) {
+  const n = (e && e.name) || "";
+  if (n === "NotAllowedError" || n === "SecurityError") return "Нет доступа к микрофону. Windows: Параметры → Конфиденциальность и защита → Микрофон → включите «Доступ к микрофону» и «Разрешить классическим приложениям доступ к микрофону», затем нажмите кнопку ещё раз.";
+  if (n === "NotFoundError" || n === "OverconstrainedError") return "Микрофон не найден. Подключите микрофон или гарнитуру и проверьте, что он выбран в Windows: Параметры → Система → Звук → Ввод.";
+  if (n === "NotReadableError") return "Микрофон занят другой программой (например, Zoom или OBS). Закройте её и попробуйте снова.";
+  return "Микрофон недоступен: " + ((e && e.message) || n || "неизвестная ошибка");
+}
+function encodeWav16k(chunks, sr) {
+  let n = 0; for (const c of chunks) n += c.length;
+  const all = new Float32Array(n); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = sr / 16000, m = Math.floor(n / ratio), pcm = new Int16Array(m);
+  for (let i = 0; i < m; i++) {   // усреднение по окну — простой фильтр от наложения частот
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio)); let sum = 0;
+    for (let j = a; j < b; j++) sum += all[j];
+    const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a))); pcm[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2), dv = new DataView(buf);
+  const w = (p, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(p + i, str.charCodeAt(i)); };
+  w(0, "RIFF"); dv.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt "); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true);
+  dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, "data"); dv.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], { type: "audio/wav" });
+}
+function insertAtCursor(field, text, sel) {
+  field.focus();
+  if (sel && typeof field.setSelectionRange === "function") { try { field.setSelectionRange(sel[0], sel[1]); } catch (e) { /* */ } }
+  const before = field.value.slice(0, field.selectionStart || 0);
+  const pre = before && !/\s$/.test(before) ? " " : "";
+  const after = field.value.slice(field.selectionEnd || 0);
+  if (after && !/^[\s.,;:!?)]/.test(after)) text += " ";
+  if (!document.execCommand("insertText", false, pre + text)) {   // запасной путь (без истории Ctrl+Z)
+    const s0 = field.selectionStart, s1 = field.selectionEnd;
+    field.value = field.value.slice(0, s0) + pre + text + field.value.slice(s1);
+    field.setSelectionRange(s0 + pre.length + text.length, s0 + pre.length + text.length);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+function micButton(field) {
+  const lvl = h("span", { class: "mic-lvl" }, h("i", {}));
+  const label = h("span", { class: "mic-t" }, "🎤 Голос");
+  const note = h("div", { class: "note small mic-note hidden" });
+  const btn = h("button", { type: "button", class: "btn small mic", title: "Голосовой ввод: нажмите и говорите; ещё раз — стоп, Esc — отмена" }, label, lvl);
+  btn._note = note;
+  btn.addEventListener("click", () => (VOICE.active && VOICE.active.btn === btn ? VOICE.active.stop() : micStart(btn, field, label, lvl, note)));
+  return btn;
+}
+async function micStart(btn, field, label, lvl, note) {
+  if (VOICE.active) VOICE.active.cancel();
+  setVisible(note, false);
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { note.textContent = micErrorText({ name: "NotFoundError" }); setVisible(note, true); return; }
+  const st = VOICE.st || await voiceLoadStatus() || { settings: { auto_stop: 2, language: "auto" } };
+  const sel = [field.selectionStart ?? field.value.length, field.selectionEnd ?? field.value.length];
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { note.textContent = micErrorText(e); setVisible(note, true); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = []; const t0 = performance.now(); let heard = false, quietSince = null, done = false;
+  const autoStop = Number(st.settings && st.settings.auto_stop) || 0;
+  proc.onaudioprocess = (ev) => {
+    const d = ev.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d));
+    let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+    const rms = Math.sqrt(s / d.length), now = performance.now();
+    lvl.firstChild.style.width = Math.min(100, Math.round(rms * 400)) + "%";
+    if (rms > 0.02) { heard = true; quietSince = null; } else if (heard && quietSince === null) quietSince = now;
+    label.textContent = "■ " + fmtClock((now - t0) / 1000);
+    if (autoStop > 0 && heard && quietSince !== null && now - quietSince > autoStop * 1000) finish(true);
+    if (now - t0 > 5 * 60 * 1000) finish(true);
+  };
+  src.connect(proc); proc.connect(ctx.destination);
+  btn.classList.add("rec");
+  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } };
+  document.addEventListener("keydown", onKey, true);
+  const cleanup = () => {
+    document.removeEventListener("keydown", onKey, true);
+    try { proc.disconnect(); src.disconnect(); } catch (e) { /* */ }
+    stream.getTracks().forEach((t) => t.stop()); ctx.close();
+    btn.classList.remove("rec"); lvl.firstChild.style.width = "0";
+    VOICE.active = null;
+  };
+  async function finish(send) {
+    if (done) return; done = true;
+    const sr = ctx.sampleRate; cleanup();
+    if (!send || !chunks.length) { label.textContent = "🎤 Голос"; return; }
+    btn.classList.add("busy"); btn.disabled = true; label.textContent = "Распознаю…";
+    const poll = setInterval(async () => {   // первая запись: скачивание модели с прогрессом
+      const s2 = await voiceLoadStatus();
+      if (s2 && s2.status === "downloading") { note.textContent = `Голосовой ввод: скачивание модели ${Math.round((s2.done || 0) / 1e6)} из ${s2.size_mb} МБ (один раз)…`; setVisible(note, true); }
+      else if (s2 && s2.status === "loading") { note.textContent = "Голосовой ввод: загрузка модели…"; setVisible(note, true); }
+    }, 1000);
+    try {
+      const r = await fetch("/api/voice/transcribe?lang=" + encodeURIComponent((st.settings && st.settings.language) || "auto"), { method: "POST", body: encodeWav16k(chunks, sr), headers: { "Content-Type": "audio/wav" } });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "ошибка");
+      const text = (j.data.text || "").trim();
+      setVisible(note, false);
+      if (text) insertAtCursor(field, text, sel); else { note.textContent = "Ничего не расслышал — попробуйте ещё раз ближе к микрофону."; setVisible(note, true); }
+    } catch (e) { note.textContent = "Голосовой ввод: " + e.message; setVisible(note, true); }
+    finally { clearInterval(poll); btn.classList.remove("busy"); btn.disabled = false; label.textContent = "🎤 Голос"; }
+  }
+  VOICE.active = { btn, stop: () => finish(true), cancel: () => finish(false) };
+}
+function attachMic(field, slot) {
+  if (!field || !slot) return null;
+  const b = micButton(field);
+  slot.append(b);
+  const host = field.parentElement; if (host && !host.querySelector(":scope > .mic-note")) field.after(b._note); else if (host) host.append(b._note);
+  return b;
+}
+attachMic($("#prompt"), $("#micPromptSlot"));
+attachMic($("#negative"), $("#micNegSlot"));
+async function renderVoiceSettings() {
+  const box = $("#voiceSettings"); if (!box) return;
+  const st = await voiceLoadStatus(); if (!st) return;
+  const s = st.settings, save = async (patch) => { VOICE.st = await api("/api/voice/settings", patch); renderVoiceSettings(); };
+  const sel = (opts, val, key, conv = (x) => x) => h("select", { onchange: (e) => save({ [key]: conv(e.target.value) }) },
+    opts.map(([v, t]) => h("option", { value: v, selected: String(val) === String(v) || undefined }, t)));
+  box.innerHTML = "";
+  box.append(h("div", { class: "kv" },
+    h("div", {}, "Модель"), sel([["auto", `Авто (сейчас: ${st.model_title})`], ...Object.entries(st.models)], s.model, "model"),
+    h("div", {}, "Язык"), sel(Object.entries(st.langs), s.language, "language"),
+    h("div", {}, "Автостоп после тишины"), sel([["0", "выключен (только кнопкой)"], ["1", "1 с"], ["2", "2 с"], ["3", "3 с"], ["5", "5 с"]], s.auto_stop, "auto_stop", Number),
+    h("div", {}, "Выгружать модель из памяти"), sel([["5", "через 5 мин без использования"], ["15", "через 15 мин"], ["60", "через час"], ["0", "никогда"]], s.unload_min, "unload_min", Number),
+    h("div", {}, "Состояние"), h("div", {}, (st.installed ? "модель скачана" : `скачается при первой записи (${st.size_mb} МБ)`) + (st.loaded ? " · загружена в память" : ""))));
+  if (st.loaded) box.append(h("div", { class: "row gap wrap mt" }, h("button", { class: "btn small", onclick: async () => { await api("/api/voice/unload", {}); renderVoiceSettings(); } }, "Выгрузить сейчас")));
 }

@@ -226,6 +226,10 @@ def write_system_prompt(style: dict) -> str:
                 "this model ignores negative prompts.\n" if not style["negative"] else
                 "- Keep exclusions out of the prompt; they go to the separate negative prompt.\n")
     rules = st["rules"].format(min_words=style["min_words"], max_words=style["max_words"], negative_rule=neg_rule)
+    if style.get("camera_separate"):
+        rules += ("- CAMERA IS SPECIFIED SEPARATELY by the user and appended automatically: do NOT write any shot size, "
+                  "camera angle, viewpoint, lens, focal length, framing or camera movement. Describe everything "
+                  "else (subject, action, wardrobe, setting, lighting, color, texture).\n")
     ex = "\n\n".join(f"IDEA: {i}\nPROMPT: {o}" for i, o in st["examples"])
     return ("You are a senior prompt engineer, photographer and colorist. You turn a short idea into a precise, "
             f"production-quality English prompt for the image/video model \"{style['model_name']}\".\n"
@@ -257,9 +261,12 @@ def check_system_prompt(style: dict) -> str:
         "1. contradictions — no conflicting light, time of day, depth of field, framing or styles;\n"
         "2. idea_elements — every element of the idea is present, nothing sanitized, softened, replaced or removed, "
         "nothing important added (adult content between adults stays as written);\n"
-        "3. lighting_camera — lighting (direction, quality, color temperature) and camera (shot size, angle, lens) are "
-        "specified" + (" together with motion and camera movement" if style["is_video"] else "") + ";\n"
-        f"4. length — at most {style['max_words']} words;\n"
+        + ("3. lighting_camera — lighting (direction, quality, color temperature) is specified; the camera is "
+           "specified separately, so the prompt must NOT contain shot size, angle, lens or camera movement;\n"
+           if style.get("camera_separate") else
+           "3. lighting_camera — lighting (direction, quality, color temperature) and camera (shot size, angle, lens) are "
+           "specified" + (" together with motion and camera movement" if style["is_video"] else "") + ";\n")
+        + f"4. length — at most {style['max_words']} words;\n"
         f"5. style — matches the target style: {STYLES[style['family']]['title_en']};\n"
         "6. no_meta — no titles, quotes around the whole prompt, \"Prompt:\", explanations or markdown; English only.\n"
         "If anything fails, write a corrected prompt in \"fixed_prompt\" that fixes ONLY the issues and keeps "
@@ -429,6 +436,7 @@ class Enhancer:
             raise RuntimeError("Результат не найден — улучшите промпт заново")
         src = base or req
         style = self.target(src.get("model_id") or "", src.get("mode_id"))
+        style["camera_separate"] = bool(src.get("camera_separate"))
         idea = str(src.get("idea") or "").strip()
         if not idea:
             raise RuntimeError("Напишите идею в поле промпта")
@@ -492,6 +500,7 @@ class Enhancer:
             del res["versions"][res["current"] + 1:]
         else:
             res = {"id": j.id, "idea": idea, "model_id": src.get("model_id"), "mode_id": src.get("mode_id"),
+                   "camera_separate": style["camera_separate"],
                    "image": src.get("image") or "", "use_image": bool(src.get("use_image")), "style": style,
                    "variant": vid, "versions": [], "current": -1, "ts": time.time()}
         ver["n"] = len(res["versions"]) + 1

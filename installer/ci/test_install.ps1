@@ -243,6 +243,68 @@ try {
         $sec = ((Get-Date) - $t0).TotalSeconds
         Write-Host ("       повторный перевод: {0:N1} с → {1}" -f $sec, $r2.data.text)
         Check ($sec -lt 20) 'повторный перевод быстрый (модель уже загружена)'
+
+        Step 'Перевод EN→RU (opus-mt-en-ru, ≈300 МБ) и обратно без порчи'
+        $en = 'A woman in a red coat walks down a rainy street at night, 35mm, (masterpiece:1.2). Neon signs glow behind her.'
+        $ru = $null; $back = $null
+        try {
+            $ru = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/translate" -Method Post -ContentType 'application/json; charset=utf-8' `
+                -Body ([System.Text.Encoding]::UTF8.GetBytes((@{ text = $en; direction = 'en-ru' } | ConvertTo-Json -Compress))) -TimeoutSec 900
+            $back = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/translate" -Method Post -ContentType 'application/json; charset=utf-8' `
+                -Body ([System.Text.Encoding]::UTF8.GetBytes((@{ text = $ru.data.text; direction = 'ru-en'; pairs = $ru.data.pairs } | ConvertTo-Json -Compress -Depth 6))) -TimeoutSec 300
+        } catch { Write-Host "       $($_.Exception.Message)" }
+        Write-Host "       EN→RU: $($ru.data.text)"
+        Write-Host "       RU→EN: $($back.data.text)"
+        Check ($ru -and ($ru.data.text -match '[А-Яа-я]')) 'перевод на русский'
+        Check ($ru -and $ru.data.text.Contains('35mm') -and $ru.data.text.Contains('(masterpiece:1.2)')) '35mm и (masterpiece:1.2) не тронуты'
+        Check ($back -and $back.data.text -eq $en) 'туда-обратно без правок — исходный английский дословно'
+    }
+
+    # ------------------------------------------------------------ 6a1. голосовой ввод (Whisper small на CPU, реальная загрузка)
+    if ($apiReady) {
+        Step 'Голосовой ввод: WAV → /api/voice/transcribe (Whisper small, первая загрузка ≈1 ГБ)'
+        $wav = Join-Path $LogDir 'voice_test.wav'
+        $spoken = $false
+        try {
+            # речь из встроенного синтезатора Windows (SAPI): 16 кГц, 16 бит, моно
+            $fs = New-Object -ComObject SAPI.SpFileStream
+            $fmt = New-Object -ComObject SAPI.SpAudioFormat
+            $fmt.Type = 18  # SAFT16kHz16BitMono
+            $fs.Format = $fmt
+            $fs.Open($wav, 3, $false)
+            $v = New-Object -ComObject SAPI.SpVoice
+            $v.AudioOutputStream = $fs
+            $null = $v.Speak('A red fox is running through the snow at sunset.')
+            $fs.Close()
+            $spoken = (Test-Path $wav) -and ((Get-Item $wav).Length -gt 20000)
+        } catch { Write-Host "       SAPI недоступен: $($_.Exception.Message)" }
+        if (-not $spoken) {
+            # запасной вариант — 2 с тона 440 Гц: проверяем только, что цепочка не падает
+            $sr = 16000; $n = $sr * 2
+            $ms = New-Object System.IO.MemoryStream; $bw = New-Object System.IO.BinaryWriter($ms)
+            $bw.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $bw.Write([int](36 + $n * 2)); $bw.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
+            $bw.Write([int]16); $bw.Write([int16]1); $bw.Write([int16]1); $bw.Write([int]$sr); $bw.Write([int]($sr * 2)); $bw.Write([int16]2); $bw.Write([int16]16)
+            $bw.Write([Text.Encoding]::ASCII.GetBytes('data')); $bw.Write([int]($n * 2))
+            for ($i = 0; $i -lt $n; $i++) { $bw.Write([int16](8000 * [Math]::Sin(2 * [Math]::PI * 440 * $i / $sr))) }
+            $bw.Flush(); [IO.File]::WriteAllBytes($wav, $ms.ToArray())
+        }
+        try { $null = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/voice/settings" -Method Post -ContentType 'application/json' `
+                -Body '{"model":"small","language":"auto"}' -TimeoutSec 30 } catch { }
+        $vs = $null
+        try { $vs = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/voice/status" -TimeoutSec 30 } catch { }
+        Check ($vs -and $vs.ok) 'GET /api/voice/status отвечает'
+        $vr = $null; $t0 = Get-Date
+        try { $vr = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/voice/transcribe?lang=auto" -Method Post -ContentType 'audio/wav' `
+                -InFile $wav -TimeoutSec 1500 } catch { Write-Host "       $($_.Exception.Message)" }
+        Write-Host ("       распознано за {0:N0} с (с загрузкой): «{1}» [{2}]" -f ((Get-Date) - $t0).TotalSeconds, $vr.data.text, $vr.data.language)
+        Check ($vr -and $vr.ok) 'voice_worker запустился и вернул ответ'
+        if ($spoken -and $vr -and $vr.ok) { Check ($vr.data.text -match '(?i)fox|snow') 'речь распознана (fox/snow)' }
+        if (-not ($vr -and $vr.ok)) {
+            foreach ($lf in @((Join-Path $appData 'logs\voice.log'), (Join-Path $LogDir 'app.err.log'))) {
+                if (Test-Path $lf) { Write-Host "       --- $lf (хвост)"; Get-Content $lf -Tail 40 | ForEach-Object { Write-Host "       $_" } }
+            }
+        }
+        try { $null = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/voice/unload" -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 30 } catch { }
     }
 
     # ------------------------------------------------------------ 6a2. поиск LoRA на Civitai (живой API)

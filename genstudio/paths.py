@@ -117,3 +117,38 @@ def default_output_dir() -> Path:
 
 def frozen() -> bool:
     return getattr(sys, "frozen", False)
+
+
+# ---------- входные файлы: загруженные (токен = имя в inputs) и результаты из «Задач» без копирования ----------
+OUTPUT_TOKEN = "out:"
+
+
+def output_token(path: Path | str, output_dir: Path | str) -> str | None:
+    """Файл из папки результатов → токен «out:<путь относительно папки, через />» (или None, если файл вне её)."""
+    try:
+        rel = Path(path).resolve().relative_to(Path(output_dir).resolve())
+    except (ValueError, OSError):
+        return None
+    return OUTPUT_TOKEN + rel.as_posix() if rel.parts else None
+
+
+def output_rel(token: str) -> str | None:
+    """«out:a/b.png» → «a/b.png» (без «..» и абсолютных путей), иначе None."""
+    t = str(token or "")
+    if not t.startswith(OUTPUT_TOKEN):
+        return None
+    rel = t[len(OUTPUT_TOKEN):].replace("\\", "/")
+    if rel.startswith("/"):
+        return None
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or ":" in p for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def resolve_input(token: str, output_dir: Path | str) -> Path:
+    """Токен входного файла → путь на диске: «out:…» — файл в папке результатов, иначе — в inputs."""
+    rel = output_rel(token)
+    if rel is not None:
+        return Path(output_dir) / Path(*rel.split("/"))
+    return inputs_dir() / Path(str(token)).name

@@ -6,6 +6,7 @@ import re
 import hashlib
 import json
 import logging
+import mimetypes
 import os
 import subprocess
 import sys
@@ -32,6 +33,9 @@ from .updater import Updater
 log = logging.getLogger("genstudio.server")
 API_PORT = 8199
 UPD_TASK = web.AppKey("upd_task", asyncio.Task)
+# В реестре Windows .js иногда отдан text/plain — тогда ES-модули (camera3d.js, three.js) не загрузятся
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
 ALLOWED_UPLOAD_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".exr",
                       ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 
@@ -90,9 +94,12 @@ class App:
         self.gen.enhancer = self.enhancer
         from .translator import Translator
         self.translator = Translator(lambda: self.cfg.models_dir, lambda: self.cfg.get("hf_token") or "")
+        from .voice import Voice
+        self.voice = Voice(lambda: self.cfg.models_dir, self.cfg, self.hw, lambda: self.cfg.get("hf_token") or "")
         self.focus_cb: Callable[[], None] | None = None
         self.quit_cb: Callable[[], None] | None = None
         self.pick_folder_cb = None
+        self.native_drag_cb: Callable[[list[str]], bool] | None = None  # __main__: OLE-перетаскивание в Проводник
         self.http: aiohttp.ClientSession | None = None
 
     # ---------- общее ----------
@@ -1060,6 +1067,8 @@ def build_app(state: App) -> web.Application:
         from . import describe as D
         b = await body(request)
         token = str(b.get("image") or "")
+        if paths.output_rel(token) is not None:
+            token = materialize_input(token)
         if b.get("path"):
             src = Path(str(b["path"]))
             if not src.is_file() or not allowed_file(src):
@@ -1212,6 +1221,95 @@ def build_app(state: App) -> web.Application:
                 pass
         return ok({"path": str(p)})
 
+    def CAM_caption(p: dict, m: dict, mode: dict) -> str:
+        if not isinstance(p.get("camera"), dict):
+            return ""
+        from . import camera as CAM
+        t = CAM.for_target(m, mode, p.get("width"), p.get("height"))
+        return CAM.caption_ru(p["camera"], t["aspect"], t["image_conditioned"], t["is_video"])
+
+    # ---------- «Голосовой ввод» ----------
+    @r.get("/api/voice/status")
+    async def voice_status(request):
+        return ok(await asyncio.get_running_loop().run_in_executor(None, S.voice.status))
+
+    @r.post("/api/voice/settings")
+    async def voice_settings(request):
+        from .voice import DEFAULTS, LANGS, MODELS
+        b = await body(request)
+        cur = S.voice.settings()
+        if b.get("model") in ("auto", *MODELS):
+            cur["model"] = b["model"]
+        if b.get("language") in LANGS:
+            cur["language"] = b["language"]
+        for k, lo, hi in (("auto_stop", 0.0, 10.0), ("unload_min", 0.0, 1440.0)):
+            if k in b:
+                try:
+                    cur[k] = max(lo, min(hi, float(b[k])))
+                except (TypeError, ValueError):
+                    cur[k] = DEFAULTS[k]
+        S.cfg.update({"voice": cur})
+        return ok(S.voice.status())
+
+    @r.post("/api/voice/transcribe")
+    async def voice_transcribe(request):
+        """Тело — WAV (запись из страницы, 16 кГц моно PCM16). ?lang=auto|ru|en|kk. Распознаёт Whisper на процессоре."""
+        data = await request.read()
+        if len(data) > 64 * 1024 * 1024:
+            return err("Запись слишком длинная (больше 30 минут)")
+        lang = request.query.get("lang") or None
+        try:
+            res = await asyncio.get_running_loop().run_in_executor(None, S.voice.transcribe, data, lang)
+        except ValueError as e:
+            return err(f"Не удалось прочитать запись: {e}")
+        except Exception as e:  # noqa: BLE001
+            return err(f"Голосовой ввод не сработал: {e}")
+        return ok(res)
+
+    @r.post("/api/voice/unload")
+    async def voice_unload(request):
+        await asyncio.get_running_loop().run_in_executor(None, S.voice.unload)
+        return ok()
+
+    # ---------- «Камера» ----------
+    @r.get("/api/camera/info")
+    async def camera_info(request):
+        from . import camera as CAM
+        return ok(CAM.info())
+
+    def camera_target(b: dict) -> dict:
+        from . import camera as CAM
+        mid, mode_id = b.get("model_id") or "", b.get("mode_id") or ""
+        m = S.mm.model(mid) or {}
+        mode = None
+        if mid:
+            try:
+                mode = next((x for x in _wf().list_modes(mid) if x.get("id") == mode_id), None)
+            except Exception:  # noqa: BLE001
+                mode = None
+        return CAM.for_target(m, mode, b.get("width"), b.get("height"))
+
+    @r.post("/api/camera/describe")
+    async def camera_describe(request):
+        """{camera, model_id, mode_id, width, height} → подпись по-русски, точный английский текст, конечная поза."""
+        from . import camera as CAM
+        b = await body(request)
+        t = camera_target(b)
+        cam = CAM.normalize(b.get("camera"))
+        c = CAM.clause(cam, t["family"], t["aspect"], t["is_video"], t["image_conditioned"])
+        return ok({"camera": cam, "caption": CAM.caption_ru(cam, t["aspect"], t["image_conditioned"], t["is_video"]),
+                   "clause": c["text"], "parts": CAM.parts(cam, t["aspect"]), "target": t,
+                   "end_pose": CAM.end_pose(cam, t["aspect"]) if t["is_video"] else None})
+
+    @r.post("/api/camera/preset")
+    async def camera_preset(request):
+        """{camera, kind: shot|angle|side|lens, value, width, height} → новое состояние камеры."""
+        from . import camera as CAM
+        b = await body(request)
+        t = camera_target(b)
+        return ok(CAM.apply_preset(b.get("camera") or {}, str(b.get("kind") or ""), str(b.get("value") or ""),
+                                   t["aspect"]))
+
     # ---------- «Улучшить промпт» ----------
     def enhance_info(model_id: str, mode_id: str) -> dict:
         from . import describe as D
@@ -1265,12 +1363,12 @@ def build_app(state: App) -> web.Application:
             return err("Выберите модель генерации")
         if not S.describer.variant():
             return err("Нужна модель «Описание референса (Qwen3.5 VL)» — скачайте её")
-        image = Path(str(b.get("image") or "")).name
+        image = materialize_input(str(b.get("image") or "")) if b.get("use_image") else Path(str(b.get("image") or "")).name
         use_image = bool(b.get("use_image")) and bool(image) and (paths.inputs_dir() / image).exists()
         style = S.enhancer.target(b["model_id"], b.get("mode_id"))
         est = S.enhancer.estimate(style, idea, use_image)
         req = {"kind": "enhance", "idea": idea[:4000], "model_id": b["model_id"], "mode_id": b.get("mode_id"),
-               "image": image if use_image else "", "use_image": use_image}
+               "image": image if use_image else "", "use_image": use_image, "camera_separate": bool(b.get("camera_on"))}
         meta = {"kind": "enhance", "model_name": "Qwen3.5 VL", "mode_title": "Улучшить промпт · " + style["model_name"],
                 "prompt": idea[:200], "photo": True, "est_seconds": est.get("seconds"),
                 "image": image if use_image else ""}
@@ -1495,20 +1593,36 @@ def build_app(state: App) -> web.Application:
 
     @r.post("/api/translate")
     async def translate(request):
+        """{text, direction: ru-en | en-ru | auto (по умолчанию ru-en), pairs?} → {text, changed, pairs, direction, json}.
+        pairs — из ответа на прошлый перевод этого поля в обратную сторону: неизменённые сегменты вернутся дословно."""
+        from . import prompt_tr as PT
         b = await body(request)
         text = str(b.get("text") or "")
-        from .translator import has_cyrillic
-        if not has_cyrillic(text):
-            return ok({"text": text, "changed": False})
+        direction = str(b.get("direction") or "ru-en")
+        if direction == "auto":
+            lang = PT.detect(text)
+            direction = "en-ru" if lang == "en" else "ru-en"
+        if direction not in ("ru-en", "en-ru"):
+            return err("Неизвестное направление перевода")
+        if len(text) > 20000:
+            return err("Слишком длинный текст для перевода")
+        pairs = b.get("pairs") if isinstance(b.get("pairs"), list) else None
         try:
-            res = await asyncio.get_running_loop().run_in_executor(None, S.translator.translate, text)
+            res = await asyncio.get_running_loop().run_in_executor(None, S.translator.translate_doc, text, direction, pairs)
         except Exception as e:  # noqa: BLE001
             return err(f"Не удалось перевести: {e}. Проверьте интернет для первой загрузки переводчика.", 500)
-        return ok({"text": res, "changed": res != text})
+        return ok({**res, "direction": direction})
 
     @r.get("/api/translate/status")
     async def translate_status(request):
-        return ok({**S.translator.state, "installed": S.translator.installed()})
+        return ok({**S.translator.state, "installed": S.translator.installed(),
+                   "installed_en_ru": S.translator.installed("en-ru")})
+
+    @r.post("/api/translate/detect")
+    async def translate_detect(request):
+        from . import prompt_tr as PT
+        b = await body(request)
+        return ok({"lang": PT.detect(str(b.get("text") or ""))})
 
     @r.get("/api/modes")
     async def modes(request):
@@ -1551,12 +1665,76 @@ def build_app(state: App) -> web.Application:
         kind = "video" if ext in {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"} else "image"
         return ok({"token": token, "name": name, "kind": kind, "size": size, "url": f"/api/input/{token}"})
 
-    @r.get("/api/input/{token}")
+    @r.get("/api/input/{token:.+}")
     async def input_file(request):
-        p = paths.inputs_dir() / Path(request.match_info["token"]).name
-        if not p.exists():
+        tok = request.match_info["token"]
+        p = paths.resolve_input(tok, S.cfg.output_dir)
+        if not p.is_file() or (paths.output_rel(tok) is not None and not allowed_file(p)):
             raise web.HTTPNotFound()
         return web.FileResponse(p)
+
+    @r.post("/api/input/from_output")
+    async def input_from_output(request):
+        """Результат из «Задач» → токен входного файла «out:<путь в папке результатов>» без копирования и загрузки:
+        при генерации движок читает файл прямо из своей папки output (LoadImage «… [output]»)."""
+        b = await body(request)
+        src = Path(str(b.get("path") or ""))
+        if not src.is_file() or not allowed_file(src):
+            return err("Файл не найден — возможно, он удалён или перенесён")
+        ext = src.suffix.lower()
+        if ext not in ALLOWED_UPLOAD_EXT:
+            return err(f"Неподдерживаемый тип файла: {ext}")
+        token = paths.output_token(src, S.cfg.output_dir)
+        if not token:
+            return err("Файл не в папке результатов — перетащите его из Проводника")
+        kind = "video" if ext in {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"} else "image"
+        return ok({"token": token, "name": src.name, "kind": kind, "size": src.stat().st_size,
+                   "url": "/api/input/" + token, "path": str(src)})
+
+    def materialize_input(token: str) -> str:
+        """Для ИИ-помощников (описание, «Улучшить промпт»): токен «out:…» → обычный токен в inputs (копия по хэшу)."""
+        if paths.output_rel(token) is None:
+            return Path(token).name
+        src = paths.resolve_input(token, S.cfg.output_dir)
+        if not src.is_file() or not allowed_file(src):
+            return ""
+        data = src.read_bytes()
+        t = hashlib.sha1(data).hexdigest()[:20] + src.suffix.lower()
+        dest = paths.inputs_dir() / t
+        if not dest.exists():
+            dest.write_bytes(data)
+        return t
+
+    @r.post("/api/clipboard/files")
+    async def clipboard_files(request):
+        """«Копировать файл» / Ctrl+C на карточке: файл в буфер обмена Windows (CF_HDROP), вставка в Проводник/мессенджер."""
+        from . import clipboard
+        b = await body(request)
+        files = [Path(str(x)) for x in (b.get("paths") or ([b["path"]] if b.get("path") else []))]
+        if not files or not all(f.is_file() and allowed_file(f) for f in files):
+            return err("Файл не найден")
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, clipboard.copy_files, files)
+        except Exception as e:  # noqa: BLE001
+            return err(f"Не удалось скопировать файл: {e}")
+        return ok({"copied": len(files)})
+
+    @r.post("/api/native/drag")
+    async def native_drag(request):
+        """Перетаскивание файла из окна в Проводник средствами Windows (OLE DoDragDrop через WinForms) —
+        работает только в окне приложения; страница вызывает это, пока кнопка мыши зажата."""
+        b = await body(request)
+        f = Path(str(b.get("path") or ""))
+        if not f.is_file() or not allowed_file(f):
+            return err("Файл не найден")
+        cb = getattr(S, "native_drag_cb", None)
+        if not cb:
+            return err("Доступно только в окне приложения в Windows")
+        try:
+            started = bool(cb([str(f.resolve())]))
+        except Exception as e:  # noqa: BLE001
+            return err(f"Не удалось начать перетаскивание: {e}")
+        return ok({"started": started})
 
     @r.post("/api/generate")
     async def generate(request):
@@ -1583,8 +1761,22 @@ def build_app(state: App) -> web.Application:
         p = b.get("params") or {}
         m = S.mm.model(b["model_id"]) or {}
         mode = next((x for x in _wf().list_modes(b["model_id"]) if x.get("id") == b["mode_id"]), {}) or {}
+        # «Камера»: текст о кадре добавляется к промпту только здесь, при отправке (поле промпта не меняется)
+        p = {k: v for k, v in p.items() if k not in ("prompt_user", "camera_clause")}
+        cam = p.get("camera")
+        if isinstance(cam, dict) and cam.get("enabled"):
+            from . import camera as CAM
+            t = CAM.for_target(m, mode, p.get("width"), p.get("height"))
+            cam = CAM.normalize(cam)
+            final, cl = CAM.assemble(str(p.get("prompt") or ""), cam, t["family"], t["aspect"], t["is_video"],
+                                     t["image_conditioned"])
+            p = {**p, "camera": cam, "prompt_user": str(p.get("prompt") or ""), "prompt": final, "camera_clause": cl}
+        else:
+            p.pop("camera", None)
+        b = {**b, "params": p}
         meta = {"model_name": m.get("name", b["model_id"]), "mode_title": mode.get("title", b["mode_id"]),
-                "prompt": str(p.get("prompt") or "")[:300], "width": p.get("width"), "height": p.get("height"),
+                "prompt": str(p.get("prompt_user") or p.get("prompt") or "")[:300], "width": p.get("width"),
+                "height": p.get("height"), "camera": CAM_caption(p, m, mode),
                 "seconds": None if p.get("photo") else p.get("seconds"), "photo": bool(p.get("photo")),
                 "steps": p.get("steps"), "cfg": p.get("cfg"), "est_seconds": (est.get("current") or {}).get("seconds"),
                 "seed": p.get("seed")}

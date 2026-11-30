@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 import shutil
 import time
@@ -340,6 +341,24 @@ class Generator:
         await asyncio.sleep(0.3)
         self.kick()
 
+    def shares_output_dir(self) -> bool:
+        """Пишет ли движок в ту же папку результатов, что и GenStudio (свой движок — всегда: --output-directory;
+        внешний — только если так сказано: GENSTUDIO_COMFY_SHARED_OUTPUT=1 или cfg comfy_shared_output)."""
+        if not getattr(self.engine, "external_url", None):
+            return True
+        return os.environ.get("GENSTUDIO_COMFY_SHARED_OUTPUT") == "1" or bool(self.cfg.get("comfy_shared_output"))
+
+    async def comfy_input(self, client, token: str) -> str:
+        """Токен входного файла → имя для LoadImage/LoadVideo. Результат из «Задач» («out:…») движок читает прямо
+        из своей папки output (аннотация « [output]») — без копирования и без загрузки; остальное — /upload/image."""
+        src = paths.resolve_input(str(token), self.cfg.output_dir)
+        if not src.is_file():
+            raise FileNotFoundError(f"Входной файл не найден: {token}")
+        rel = paths.output_rel(str(token))
+        if rel is not None and self.shares_output_dir():
+            return f"{rel} [output]"
+        return await client.upload(src, name=f"gs_{src.name}")
+
     def _estimate(self, req: dict) -> float | None:
         p = req["params"]
         try:
@@ -376,6 +395,8 @@ class Generator:
             params["seed"] = random.randrange(0, 2 ** 50)
         else:
             params["seed"] = int(seed)
+        if isinstance(j.req.get("_meta"), dict):  # карточка «Задачи» показывает реальный seed, а не «случайный»
+            j.req["_meta"]["seed"] = params["seed"]
         j.steps = int(params.get("steps") or j.steps or 0)
         if not params.get("variant"):
             vid = self.mm.installed_variant(mid)
@@ -396,10 +417,7 @@ class Generator:
         for role, token in (req.get("files") or {}).items():
             if not token:
                 continue
-            src = paths.inputs_dir() / Path(str(token)).name
-            if not src.exists():
-                raise FileNotFoundError(f"Входной файл не найден: {token}")
-            comfy_files[role] = await client.upload(src, name=f"gs_{src.name}")
+            comfy_files[role] = await self.comfy_input(client, token)
 
         installed = self.mm.installed_files_map()
         try:
@@ -486,10 +504,7 @@ class Generator:
         for role, token in (files or {}).items():
             if not token:
                 continue
-            src = paths.inputs_dir() / Path(str(token)).name
-            if not src.exists():
-                raise FileNotFoundError(f"Входной файл не найден: {token}")
-            comfy_files[role] = await client.upload(src, name=f"gs_{src.name}")
+            comfy_files[role] = await self.comfy_input(client, token)
         try:
             prompt = wf.build_preprocess(kind, comfy_files, {**(params or {}), "nonce": uuid.uuid4().hex[:8]},
                                          self.mm.installed_files_map())

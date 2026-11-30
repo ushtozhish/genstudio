@@ -136,3 +136,72 @@ build_preprocess(kind, files, params, installed_files) -> dict   # граф «т
 - API: `GET /api/enhance/info?model_id&mode_id` (установлена ли модель, совет 4B при 2B, стиль, прогноз), `POST /api/enhance/start
   {idea, model_id, mode_id, image?, use_image}`, `POST /api/enhance/again {id, instruction?}`, `GET /api/enhance/result?id=`,
   `POST /api/enhance/version {id, op: undo|redo|goto|manual, index?, text?}`.
+
+## «Камера» (дополнение)
+- `genstudio/camera.py` — единственный источник формулировок. Состояние `params.camera` {enabled, subject: person|two|group|object|vehicle,
+  az (0 = спереди, +90 = слева от объекта), el, dist (м), focal (14–135 мм, полный кадр), roll, target, aperture, ots,
+  move {type, amount}, start/end}. Крупность считается по доле высоты объекта в кадре (вертикальный угол объектива с учётом
+  соотношения сторон), а не по одному расстоянию: 85 мм издалека = тот же «крупный план».
+- Сборка промпта на сервере при отправке (`/api/generate`): `assemble(prompt, state, family, aspect, is_video, image_conditioned)`.
+  Стили: photo/ideogram — предложение в конце; anima_tags/sdxl_tags — теги Danbooru через «, »; видео — фраза движения перед промптом,
+  кадр — после. Для i2v/первого кадра кадр задаёт картинка — добавляется только движение. В истории: `prompt_user`, `prompt` (итог),
+  `camera_clause`, `camera`; «Повторить» восстанавливает панель. Учитывается только последняя камера (старая фраза не дублируется).
+- UI: `<details id="camWrap">` под промптом; three.js r187 (vendored `ui/vendor/three`, без CDN) в `ui/camera3d.js`:
+  вид со стороны (орбита: тащить — вокруг, правая кнопка/Shift или 2 пальца — высота, колесо/щипок — расстояние) и «через камеру»
+  с сеткой третей; чипы-пресеты (что в кадре, крупность, ракурс, сторона, объектив), слайдеры, движение для видео
+  («Задать начало/конец», «Проиграть»). Подпись под промптом — русская (`caption_ru`), английская фраза — в подсказке.
+- «Улучшить промпт» при включённой камере (`camera_on`) не пишет крупность/ракурс/объектив/движение. JSON с референса с полями
+  framing/camera_angle/lens при включённой панели — вопрос «Камера из JSON или из панели?» (по умолчанию из панели, поля удаляются).
+- API: `GET /api/camera/info`, `POST /api/camera/describe {camera, model_id, mode_id, width, height}` → {camera, caption, clause, parts,
+  target, end_pose}, `POST /api/camera/preset {camera, kind, value, ...}`.
+
+## «Голосовой ввод» (дополнение)
+- Кнопка «Голос» у полей: промпт, негатив, идея и «Изменить словами» в «Улучшить промпт», «Изменить всё» и «Попросить ИИ» в JSON.
+  Запись — getUserMedia в странице → WAV 16 кГц моно PCM16 (без Web Speech API) → `POST /api/voice/transcribe?lang=` (тело — WAV).
+  Текст вставляется у курсора через `execCommand("insertText")` (Ctrl+Z работает), с пробелами по краям. Автостоп после тишины
+  (настройка), предел 5 мин, Esc — отмена. Состояния: запись (таймер + уровень), «Распознаю…», первая загрузка с процентом.
+- `genstudio/voice.py` + `voice_worker.py`: Whisper (transformers) на CPU в отдельном процессе (протокол JSON-строк как у переводчика,
+  приоритет ниже обычного, GPU не занимается). Модели: openai/whisper-large-v3-turbo (1,6 ГБ, MIT) или openai/whisper-small
+  (0,97 ГБ, Apache 2.0); «авто» = turbo при ОЗУ ≥ 12 ГБ и ≥ 6 ядрах. Скачивается при первой записи в `<models>/voice/<repo>`,
+  потом офлайн. Выгрузка из памяти через N минут простоя. `GENSTUDIO_VOICE_WORKER` — подмена воркера в тестах.
+- Настройки: модель, язык (авто/ru/en/kk), автостоп, выгрузка. WebView2: разрешение микрофона выдаётся в `__main__`
+  (CoreWebView2.PermissionRequested → Allow для http://127.0.0.1:<port>/). Ошибки — по-русски (нет микрофона, запрещён в
+  «Параметры Windows → Конфиденциальность → Микрофон», занят другим приложением).
+- API: `GET /api/voice/status`, `POST /api/voice/settings`, `POST /api/voice/transcribe`, `POST /api/voice/unload`.
+  CI (Windows): речь SAPI → WAV → transcribe (Whisper small) → «fox/snow».
+
+## Seed
+- UI шлёт `seed: -1` при «Случайный seed»; `jobs.py` выбирает новое число на каждую задачу и пишет его в params (история,
+  «Параметры») и в карточку «Задач». После «Повторить»/«Новый» seed закреплён — над «Создать» видна плашка
+  «Seed закреплён: N» с кнопкой «Случайный».
+
+## Перетаскивание результатов (дополнение)
+- Карточка «Задач» (и картинка в просмотре) перетаскивается на любую зону файла/примера: HTML5 DnD с MIME
+  `application/x-genstudio-output` = {path, name, kind}. Зона вызывает `POST /api/input/from_output {path}` → токен
+  `out:<путь в папке результатов>` — без загрузки и копирования. При генерации (`Gen.comfy_input`) такой токен идёт в
+  LoadImage/LoadVideo как `«<путь> [output]»` (ComfyUI читает из своей --output-directory = папка результатов GenStudio);
+  у внешнего движка — только при `GENSTUDIO_COMFY_SHARED_OUTPUT=1`/`cfg.comfy_shared_output`, иначе файл загружается
+  через /upload/image прямо из папки результатов. «Описать»/«Улучшить промпт» копируют такой файл в inputs (по хэшу).
+- Примеры с несколькими слотами: бросок на «Добавить пример» — в следующий свободный, на заполненный — замена.
+  Во время перетаскивания все зоны подсвечены (`body.gs-dragging`), зона под курсором — ярче.
+- Без мыши/на телефоне: «В референс ▸» на карточке — список полей текущего режима (+ «Промпт с референса (JSON)»).
+- Наружу: `DownloadURL` в dragstart (Chrome/Edge; в WebView2 pywebview отменяет загрузки — ALLOW_DOWNLOADS=False, поэтому
+  в окне приложения есть кнопка «Перетащить»: `POST /api/native/drag` → WinForms `DoDragDrop(DataFormats.FileDrop)`,
+  вызывается, пока кнопка мыши зажата). «Копировать файл» / Ctrl+C на карточке или просмотре — `POST /api/clipboard/files`
+  → CF_HDROP + «Preferred DropEffect»=копирование (`genstudio/clipboard.py`, ctypes). «Показать в папке» — /api/open select.
+- `GET /api/input/{token}` отдаёт и `out:` токены (только внутри папки результатов).
+
+## Перевод в обе стороны (дополнение)
+- `genstudio/prompt_tr.py`: RU→EN (opus-mt-ru-en) и EN→RU (opus-mt-en-ru, Apache 2.0, ≈300 МБ; tc-big-en-zle точнее,
+  но 479 МБ и медленнее — не выбран). Оба в одном процессе `translate_worker` (op `batch`), разбор — в приложении.
+- Сегменты: предложения/строки, у тег-промпта — теги через запятую; разделители не трогаются. Ответ содержит `pairs`
+  [[исходный, перевод]]; при переводе обратно с этими `pairs` неизменённый сегмент возвращается ИСХОДНЫМ дословно,
+  переводятся только изменённые/новые, удалённые исчезают (прежний перевод узнаётся целиком, даже если в нём «. »).
+- Не переводятся (заглушки ZQX<n>, при потере — перевод кусков между ними): кавычки, `(word:1.2)`, `<lora:…>`, `@artist`,
+  теги с `_`, 1girl/2boys, числа с единицами (35mm, f/2.8, 5600K, 24fps, ISO 400, 720p, 16:9). JSON — только значения.
+- UI: у промпта, негатива и результата «Улучшить промпт» кнопка по языку текста: «На английский» (в основном русский),
+  «На русский» (в основном английский), при смеси — обе. «Вернуть английский/русский» — до правки поля. Пока результат
+  «Улучшить промпт» по-русски, версия «вручную» не создаётся. В JSON с референса «По-русски» — быстрый перевод значений
+  (Opus-MT), «Пересказ моделью» — прежний LLM-пересказ по кнопке.
+- API: `POST /api/translate {text, direction: ru-en|en-ru|auto, pairs?}` → {text, pairs, json, changed, direction};
+  `POST /api/translate/detect`. `GENSTUDIO_TRANSLATE_WORKER` — подмена воркера в тестах.

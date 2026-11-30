@@ -8,6 +8,7 @@
 import argparse
 import asyncio
 import json
+import shutil
 import os
 import sys
 import tempfile
@@ -140,6 +141,16 @@ for m in cat["models"]:
         run(f"{mid}/{md['id']}/720p", mid, md["id"], dict(base, width=md["presets"]["720p"][0],
                                                          height=md["presets"]["720p"][1]))
 
+# результат из «Задач», перетащенный в зону файла: LoadImage/LoadVideo читают «<путь в output> [output]» без загрузки
+os.makedirs(os.path.join(OUTPUT, "GenStudio"), exist_ok=True)
+shutil.copy(os.path.join(INPUT, "start.png"), os.path.join(OUTPUT, "GenStudio", "prev_00001_.png"))
+shutil.copy(os.path.join(INPUT, "depth.mp4"), os.path.join(OUTPUT, "GenStudio", "prev_00002_.mp4"))
+run("dnd: wan22_ti2v_5b/i2v start_image из output", "wan22_ti2v_5b", "i2v", {"prompt": "x", "seconds": 1},
+    {"start_image": "GenStudio/prev_00001_.png [output]"})
+run("dnd: wan22_ti2v_5b/depth control_video из output", "wan22_ti2v_5b", "depth", {"prompt": "x", "seconds": 1},
+    {"control_video": "GenStudio/prev_00002_.mp4 [output]"})
+run("dnd: flux2_klein_4b/ref пример из output", "flux2_klein_4b", "ref", {"prompt": "x"},
+    {"ref_image_1": "GenStudio/prev_00001_.png [output]", "ref_image_2": "start.png"})
 # Wan 5B depth: картинка вместо видео, canny, ref_image отсутствует
 run("wan22_ti2v_5b/depth/control_image", "wan22_ti2v_5b", "depth", {"prompt": "x", "seconds": 1},
     {"control_image": "depth.png"})

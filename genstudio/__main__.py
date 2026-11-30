@@ -96,6 +96,71 @@ def set_window_icon_win32(title: str, icon_file: str) -> None:
         logging.getLogger("genstudio").debug("иконка окна", exc_info=True)
 
 
+def allow_microphone_win32(window, port: int) -> None:
+    """WebView2 (EdgeChromium) без обработчика PermissionRequested может молча отказать в getUserMedia.
+    Разрешаем микрофон только нашей локальной странице http://127.0.0.1:<port>; остальным — как решит WebView2."""
+    log = logging.getLogger("genstudio")
+    if getattr(window, "_gs_mic_hooked", False):
+        return
+    try:
+        from System import Action  # type: ignore  # pythonnet из pywebview
+        from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState  # type: ignore
+        form = window.native
+        wv = getattr(form, "webview", None) or getattr(getattr(form, "browser", None), "webview", None)
+        if wv is None:
+            log.info("микрофон: WebView2 не найден (не EdgeChromium?)")
+            return
+        origin = f"http://127.0.0.1:{port}/"
+
+        def on_permission(sender, a):
+            try:
+                if str(a.Uri).startswith(origin) and a.PermissionKind in (
+                        CoreWebView2PermissionKind.Microphone, CoreWebView2PermissionKind.ClipboardRead):
+                    a.State = CoreWebView2PermissionState.Allow
+                    log.info("WebView2: разрешено %s для %s", a.PermissionKind, a.Uri)
+            except Exception:  # noqa: BLE001
+                log.exception("WebView2: PermissionRequested")
+
+        def hook():
+            core = wv.CoreWebView2
+            if core is None:
+                return
+            core.PermissionRequested += on_permission
+            window._gs_mic_hooked = True
+
+        form.Invoke(Action(hook))
+    except Exception:  # noqa: BLE001
+        log.warning("микрофон: не удалось подключить обработчик разрешений WebView2", exc_info=True)
+
+
+def native_drag_win32(window, files: list[str]) -> bool:
+    """Перетаскивание файлов из окна в Проводник/другие программы: WinForms Control.DoDragDrop с DataFormats.FileDrop
+    (внутри — OLE DoDragDrop с CF_HDROP). Страница зовёт это на pointerdown по ручке «Перетащить», пока кнопка
+    мыши ещё зажата: DoDragDrop сам следит за мышью и завершится при отпускании. Возвращает False, если кнопка
+    уже отпущена (короткий щелчок) — тогда ничего не происходит."""
+    from System import Action, Array, String  # type: ignore
+    from System.Windows.Forms import Control, DataFormats, DataObject, DragDropEffects, MouseButtons  # type: ignore
+    form = window.native
+    started = threading.Event()
+    log = logging.getLogger("genstudio")
+
+    def run():
+        try:
+            if Control.MouseButtons != MouseButtons.Left:
+                return
+            started.set()
+            data = DataObject(DataFormats.FileDrop, Array[String](list(files)))
+            form.DoDragDrop(data, DragDropEffects.Copy)
+        except Exception:  # noqa: BLE001
+            log.exception("native drag")
+        finally:
+            started.set()
+
+    form.BeginInvoke(Action(run))
+    started.wait(2)
+    return True
+
+
 class JsApi:
     """Методы, доступные из JS как window.pywebview.api.*"""
 
@@ -189,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     state.focus_cb = focus
+    if os.name == "nt":
+        state.native_drag_cb = lambda files: native_drag_win32(window, files)
 
     def quit_app():
         api._force = True
@@ -205,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
         return True
 
     window.events.closing += on_closing
+    if os.name == "nt":
+        window.events.loaded += lambda: allow_microphone_win32(window, args.port)
     icon = paths.icon_path()
     if os.name == "nt":
         window.events.shown += lambda: threading.Thread(

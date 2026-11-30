@@ -49,23 +49,32 @@
             <div class="lblrow">
               <label for="prompt">Промпт</label>
               <div class="trbtns">
+                <span id="micPromptSlot"></span>
                 <button type="button" class="btn small" id="enhOpen" title="Модель превратит вашу короткую идею (можно по-русски) в подробный английский промпт под выбранную модель и проверит его">Улучшить промпт</button>
                 <button type="button" class="btn small" id="descOpen" title="Модель посмотрит на фото-референс и напишет по нему дизайн-скрипт на английском в формате JSON">Промпт с референса (JSON)</button>
                 <button type="button" class="btn small" id="trPrompt" title="Перевести на английский прямо в поле (Ctrl+Shift+E)">На английский</button>
+                <button type="button" class="btn small hidden" id="trPromptAlt">На русский</button>
                 <button type="button" class="btn small hidden" id="undoPrompt" title="Вернуть исходный русский текст">Вернуть русский</button>
               </div>
             </div>
-            <textarea id="prompt" rows="5" placeholder="Опишите, что должно быть в кадре: сцена, свет, движение камеры… Можно по-русски — кнопка «На английский» переведёт прямо здесь. Текст в кавычках «…» не переводится."></textarea>
+            <textarea id="prompt" rows="5" placeholder="Опишите, что должно быть в кадре: сцена, свет, движение камеры… Можно по-русски — кнопка «На английский» переведёт прямо здесь (а «На русский» — обратно, без порчи неизменённого). Текст в кавычках «…» не переводится."></textarea>
             <div class="note warn hidden" id="langHint"></div>
             <div class="note warn hidden" id="nsfwHint"></div>
             <div class="note hidden" id="trStatus"></div>
+            <div class="cam-cap hidden" id="camCaption"></div>
           </div>
+          <details class="field cam-wrap" id="camWrap">
+            <summary>Камера <span class="muted small" id="camSum"></span></summary>
+            <div id="camPanel" class="cam-panel"></div>
+          </details>
           <details class="field" id="negWrap">
             <summary>Негативный промпт</summary>
             <div class="lblrow">
               <span></span>
               <div class="trbtns">
+                <span id="micNegSlot"></span>
                 <button type="button" class="btn small" id="trNegative" title="Перевести на английский прямо в поле">На английский</button>
+                <button type="button" class="btn small hidden" id="trNegativeAlt">На русский</button>
                 <button type="button" class="btn small hidden" id="undoNegative" title="Вернуть исходный русский текст">Вернуть русский</button>
               </div>
             </div>
@@ -171,6 +180,10 @@
               <button class="btn small" id="verPlus" title="Больше">+</button>
             </div>
             <span class="muted small vr-hint" id="verHint"></span>
+          </div>
+          <div class="seed-lock hidden" id="seedLock" role="status">
+            <span class="sl-t">Seed закреплён: <b id="seedLockN"></b> — каждый запуск даст почти ту же картинку</span>
+            <button class="btn small" id="seedLockRandom" title="Каждая генерация — с новым случайным seed">Случайный</button>
           </div>
           <div class="gen-actions">
             <button class="btn primary big" id="btnGenerate"><span id="btnGenLabel">Создать</span> <span class="kbd">Ctrl+Enter</span></button>
@@ -294,6 +307,11 @@
           <label>Подключённые на месте папки</label>
           <div id="attachedDirs" class="muted small"></div>
         </div>
+      </div>
+      <div class="panel">
+        <h3>Голосовой ввод</h3>
+        <div class="muted small">Кнопка «🎤 Голос» у полей промпта: говорите по-русски, по-английски или по-казахски — текст вставится туда, где курсор. Распознаёт Whisper прямо на этом компьютере (на процессоре, без интернета после первого скачивания).</div>
+        <div id="voiceSettings" class="voice-set"></div>
       </div>
       <div class="panel">
         <h3>Движок</h3>
@@ -427,5 +445,6 @@
 
 <div class="toasts" id="toasts"></div>
 <script src="app.js"></script>
+<script type="module" src="camera3d.js"></script>
 </body>
 </html>

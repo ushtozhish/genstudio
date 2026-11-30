@@ -1,7 +1,9 @@
 """Отдельный процесс переводчика: JSON-строки через stdin/stdout.
 
-Запрос:  {"id": 1, "op": "translate", "text": "...", "model_dir": "...", "token": ""}
-Ответ:   {"id": 1, "ok": true, "text": "..."} | {"id": 1, "ok": false, "error": "..."}
+Запрос:  {"id": 1, "op": "translate", "text": "...", "model_dir": "...", "token": ""}            (RU→EN целиком)
+         {"id": 2, "op": "batch", "texts": [...], "repo": "Helsinki-NLP/opus-mt-en-ru", "model_dir": "..."}
+Ответ:   {"id": 1, "ok": true, "text": "..."} | {"id": 2, "ok": true, "texts": [...]} | {"id": 1, "ok": false, "error": "..."}
+Обе модели (ru-en и en-ru) могут быть загружены одновременно (≈300 МБ каждая).
 Статусы: {"status": "downloading"|"loading"|"ready", "message": "..."}
 """
 from __future__ import annotations
@@ -41,19 +43,25 @@ class Engine:
         self.model = None
         self.tok = None
         self.dir: Path | None = None
+        self.loaded: dict[str, tuple] = {}   # model_dir → (tok, model)
 
-    def ensure(self, model_dir: str, token: str | None) -> None:
+    def ensure(self, model_dir: str, token: str | None, repo: str = REPO_ID) -> None:
         d = Path(model_dir)
         if self.model is not None and self.dir == d:
             return
+        if str(d) in self.loaded:
+            self.tok, self.model = self.loaded[str(d)]
+            self.dir = d
+            return
         if not installed(d):
-            send({"status": "downloading", "message": "Скачиваю переводчик (≈300 МБ, один раз)…"})
+            what = "русский → английский" if repo == REPO_ID else "английский → русский"
+            send({"status": "downloading", "message": f"Скачиваю переводчик {what} (≈300 МБ, один раз)…"})
             from huggingface_hub import HfApi, snapshot_download
-            files = HfApi().list_repo_files(REPO_ID, token=token or None)
+            files = HfApi().list_repo_files(repo, token=token or None)
             weights = "model.safetensors" if "model.safetensors" in files else "pytorch_model.bin"
             allow = [f for f in files if f.endswith((".json", ".spm", ".txt"))] + [weights]
             d.mkdir(parents=True, exist_ok=True)
-            snapshot_download(REPO_ID, local_dir=str(d), allow_patterns=allow, token=token or None)
+            snapshot_download(repo, local_dir=str(d), allow_patterns=allow, token=token or None)
         send({"status": "loading", "message": "Загружаю переводчик…"})
         print("worker: загрузка модели", flush=True)
         import torch
@@ -66,6 +74,7 @@ class Engine:
         self.tok = MarianTokenizer.from_pretrained(str(d))
         self.model = MarianMTModel.from_pretrained(str(d), dtype=torch.float32, attn_implementation="eager").to("cpu").eval()
         self.dir = d
+        self.loaded[str(d)] = (self.tok, self.model)
         send({"status": "ready", "message": ""})
 
     def batch(self, texts: list[str]) -> list[str]:
@@ -91,8 +100,12 @@ def main() -> int:
         if req.get("op") == "quit":
             break
         try:
-            eng.ensure(req["model_dir"], req.get("token"))
-            send({"id": rid, "ok": True, "text": translate_text(req.get("text") or "", eng.batch)})
+            eng.ensure(req["model_dir"], req.get("token"), req.get("repo") or REPO_ID)
+            if req.get("op") == "batch":
+                texts = [str(t) for t in req.get("texts") or []]
+                send({"id": rid, "ok": True, "texts": eng.batch(texts) if texts else []})
+            else:
+                send({"id": rid, "ok": True, "text": translate_text(req.get("text") or "", eng.batch)})
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             send({"id": rid, "ok": False, "error": f"{type(e).__name__}: {e}"})

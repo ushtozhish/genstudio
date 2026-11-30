@@ -14,6 +14,9 @@ from typing import Any, Callable
 log = logging.getLogger("genstudio.translator")
 
 REPO_ID = "Helsinki-NLP/opus-mt-ru-en"
+# EN→RU: та же семья Marian (Apache 2.0, ≈300 МБ, быстро на CPU). Качественнее, но в 1,6 раза больше и медленнее —
+# Helsinki-NLP/opus-mt-tc-big-en-zle (transformer-big, 479 МБ, CC-BY 4.0, нужен префикс >>rus<<) — не выбрана.
+REPOS = {"ru-en": REPO_ID, "en-ru": "Helsinki-NLP/opus-mt-en-ru"}
 CYR = re.compile(r"[А-Яа-яЁёІіЇїЄєҚқҒғҮүҰұӨөҺһӘә]")
 # кавычки: «…», "…", „…“, “…”
 QUOTED = re.compile(r"(«[^»]*»|\"[^\"]*\"|„[^“”]*[“”]|“[^”]*”)")
@@ -121,15 +124,15 @@ class Translator:
         self._seq = 0
         self.state: dict[str, Any] = {"status": "idle", "message": ""}
 
-    def model_dir(self) -> Path:
+    def model_dir(self, direction: str = "ru-en") -> Path:
         base = self._base_dir_fn()
         if not base:
             from . import paths
             base = paths.appdata_dir()
-        return Path(base) / "translator" / "opus-mt-ru-en"
+        return Path(base) / "translator" / REPOS[direction].split("/")[-1]
 
-    def installed(self) -> bool:
-        d = self.model_dir()
+    def installed(self, direction: str = "ru-en") -> bool:
+        d = self.model_dir(direction)
         return (d / "config.json").exists() and (d / "source.spm").exists() and \
             any((d / f).exists() for f in ("model.safetensors", "pytorch_model.bin"))
 
@@ -157,19 +160,38 @@ class Translator:
         kw: dict[str, Any] = {}
         if os.name == "nt":
             kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
-        self._proc = subprocess.Popen([self._python(), "-s", "-X", "utf8", "-m", "genstudio.translate_worker"],
+        cmd = os.environ.get("GENSTUDIO_TRANSLATE_WORKER")  # тесты/скриншоты: фейковый воркер
+        argv = cmd.split() if cmd else [self._python(), "-s", "-X", "utf8", "-m", "genstudio.translate_worker"]
+        self._proc = subprocess.Popen(argv,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
                                       cwd=pkg_parent, env=env, **kw)
         return self._proc
 
     def translate(self, text: str) -> str:
+        return self._request({"op": "translate", "text": text, "model_dir": str(self.model_dir())})["text"]
+
+    def batch(self, texts: list[str], direction: str = "ru-en") -> list[str]:
+        """Сырой перевод списка кусков моделью нужного направления (без разбора на сегменты)."""
+        if not texts:
+            return []
+        res = self._request({"op": "batch", "texts": list(texts), "repo": REPOS[direction],
+                             "model_dir": str(self.model_dir(direction))})["texts"]
+        if len(res) != len(texts):
+            raise RuntimeError("переводчик вернул не столько кусков, сколько отправлено")
+        return res
+
+    def translate_doc(self, text: str, direction: str, prev_pairs: list | None = None) -> dict:
+        """Перевод с памятью сегментов (см. prompt_tr): неизменённое при «туда-обратно» возвращается дословно."""
+        from .prompt_tr import translate_doc
+        return translate_doc(text, direction, lambda ts: self.batch(ts, direction), prev_pairs)
+
+    def _request(self, body: dict) -> dict:
         import json
         with self._lock:
             p = self._start()
             self._seq += 1
             rid = self._seq
-            req = {"id": rid, "op": "translate", "text": text, "model_dir": str(self.model_dir()),
-                   "token": self._token_fn() or ""}
+            req = {"id": rid, **body, "token": self._token_fn() or ""}
             try:
                 p.stdin.write((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
                 p.stdin.flush()
@@ -195,7 +217,7 @@ class Translator:
                         continue
                     if msg.get("ok"):
                         self.state = {"status": "ready", "message": ""}
-                        return msg.get("text", "")
+                        return msg
                     raise RuntimeError(msg.get("error") or "ошибка перевода")
             except Exception as e:  # noqa: BLE001
                 log.error("перевод: %s", e)
