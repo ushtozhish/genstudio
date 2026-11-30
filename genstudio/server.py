@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import hashlib
 import json
@@ -1379,6 +1380,41 @@ def build_app(state: App) -> web.Application:
         except Exception as e:  # noqa: BLE001
             return err(f"Не удалось собрать промпт шота: {e}")
         return ok({**res, "target": t})
+
+    @r.post("/api/scene/control")
+    async def scene_control(request):
+        """Карта управления шота из 3D → входной файл: {kind: pose|depth, width, height, fps,
+        frames: [{people, camera}] (поза) | ["data:image/png;base64,…"] (глубина)} → {token, kind: image|video, url}.
+        Один кадр — PNG, несколько — mp4 с тем же числом кадров."""
+        from . import controlmap as CM
+        b = await body(request)
+        kind = b.get("kind")
+        W, Hh = int(b.get("width") or 832), int(b.get("height") or 480)
+        fr = b.get("frames") or []
+        if kind not in ("pose", "depth") or not fr or not (64 <= W <= 4096 and 64 <= Hh <= 4096) or len(fr) > 600:
+            return err("Неверный запрос карты")
+
+        def work():
+            if kind == "pose":
+                imgs = [CM.render_pose(f.get("people") or [], f.get("camera") or {}, W, Hh) for f in fr]
+            else:
+                imgs = [CM.load_png(base64.b64decode(str(x).split(",", 1)[-1]), (W, Hh)) for x in fr]
+            if len(imgs) == 1:
+                return CM.save_input(CM.png_bytes(imgs[0]), ".png"), "image"
+            return CM.save_input(CM.encode_mp4(imgs, float(b.get("fps") or 16)), ".mp4"), "video"
+        try:
+            token, k = await asyncio.get_running_loop().run_in_executor(None, work)
+        except Exception as e:  # noqa: BLE001
+            return err(f"Не удалось сделать карту: {e}")
+        return ok({"token": token, "kind": k, "name": f"{kind}_{token}", "url": "/api/input/" + token, "frames": len(fr)})
+
+    @r.get("/api/frames_for")
+    async def frames_for_h(request):
+        try:
+            n = _wf().frames_for(request.query.get("model_id") or "", float(request.query.get("seconds") or 1))
+        except Exception as e:  # noqa: BLE001
+            return err(str(e))
+        return ok({"frames": n})
 
     @r.get("/api/scene/export_zip")
     async def scene_export_zip(request):

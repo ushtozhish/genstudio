@@ -17,3 +17,4 @@
 .gs-shot pre { white-space: pre-wrap; font: 11.5px/1.45 var(--f-mono); margin: 4px 0 0; max-height: 160px; overflow: auto; }
 @media (max-width: 820px) { .gs-proj select { max-width: 100%; } }
 .gs-mic .btn:not(.rec) .mic-lvl { display: none; }
+.gs-thumbs { display: flex; flex-direction: column; gap: 4px; }

@@ -82,7 +82,9 @@ def build(shot: dict, family: str = "photo_nl", is_video: bool = False, image_co
     if "hfov" not in cam:
         cam["hfov"] = math.degrees(2 * math.atan(18 / float(cam.get("f") or 35)))
     cam.setdefault("aspect", aspect)
-    rows = PO.describe(shot.get("people") or [], shot.get("props") or [], cam, shot.get("looks") or {})
+    rows = PO.describe(shot.get("people") or [], shot.get("props") or [], cam, shot.get("looks") or {},
+                       text=f"{shot.get('act') or ''} {shot.get('fin') or ''}",
+                       people_end=shot.get("people_end") if is_video else None)
     state = camera_state(cam, shot.get("target"), len(rows) or 1)
     act = _clean(shot.get("act") or "")
     fin = _clean(shot.get("fin") or "")

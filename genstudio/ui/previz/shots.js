@@ -46,10 +46,13 @@
     return out;
   };
 
+  const peopleAt = (t) => PV.sceneAt(t).filter((o) => o.kind === "person").map((o) => skeleton(o, t)).filter(Boolean);
+  // фото — начало шота (первый кадр); видео — начало + конец (изменения позы за шот, с учётом ключей и действий)
   function shotData(c, still) {
-    const t = still ? Math.min(c.t0 + c.dur - 0.05, c.t0 + c.dur * 0.5) : c.t0 + 0.02;
+    const t = c.t0 + 0.02;
     const cs = PV.camState(c, t);
-    const people = PV.sceneAt(t).filter((o) => o.kind === "person").map((o) => skeleton(o, t)).filter(Boolean);
+    const people = peopleAt(t);
+    const people_end = still ? null : peopleAt(Math.max(t, c.t0 + c.dur - 0.02));
     let target = null;
     if (c.mode === "target" && PV.obj(c.target)) {
       const e = PV.evalObj(PV.obj(c.target), t), ap = PV.aimPoint(c, t) || PV.eyePoint(e), d = PV.dir(e.az);
@@ -58,11 +61,78 @@
     const M = PV.MOVES[c.move];
     let clause = ""; try { clause = M && M.clause ? M.clause(+c.amt || 0, c) : ""; } catch (e) { clause = ""; }
     return {
-      act: c.act || "", fin: c.fin || "", people, props: props(t), looks: looks(), env: PV.envGlobal() || "",
+      act: c.act || "", fin: c.fin || "", people, people_end, props: props(t), looks: looks(), env: PV.envGlobal() || "",
       camera: { x: cs.x, y: cs.y, z: cs.z, yaw: cs.yaw, pitch: cs.pitch, f: cs.f, roll: cs.roll || 0, move: c.move, amt: +c.amt || 0, move_clause: clause, hfov: PV.hfov(cs.f), aspect: PV.ASPECT },
       target, t, dur: c.dur,
     };
   }
+  // ---------- «Подсказка из 3D»: карта позы (рисует сервер, COCO-18) или глубины (WebGL здесь) через камеру шота
+  const CTRL = { kind: localStorage.getItem("gs-scene-ctrl") || "pose", thumbs: JSON.parse(localStorage.getItem("gs-scene-ctrl-thumbs") || "{}"), r: null };
+  function camFor(c, t) {
+    const cs = PV.camState(c, t);
+    return { x: cs.x, y: cs.y, z: cs.z, yaw: cs.yaw, pitch: cs.pitch, roll: cs.roll || 0, f: cs.f, hfov: PV.hfov(cs.f) };
+  }
+  // тот же вид, что setupCam превиза, но с соотношением сторон модели (горизонтальный угол сохраняется)
+  function threeCam(cs, W, H) {
+    const T = window.THREE, cam = new T.PerspectiveCamera(40, W / H, 0.05, 500);
+    const hf = cs.hfov * RAD;
+    cam.fov = 2 * Math.atan(Math.tan(hf / 2) / (W / H)) / RAD;
+    cam.position.set(cs.x, cs.z, -cs.y); cam.up.set(0, 1, 0);
+    const fx = Math.sin(cs.yaw * RAD) * Math.cos(cs.pitch * RAD), fy = Math.cos(cs.yaw * RAD) * Math.cos(cs.pitch * RAD), fz = Math.sin(cs.pitch * RAD);
+    cam.lookAt(cs.x + fx, cs.z + fz, -(cs.y + fy)); cam.rotateZ(-(cs.roll || 0) * RAD);
+    cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+    return cam;
+  }
+  function depthPass(W, H) {
+    const T = window.THREE;
+    if (!CTRL.r) {
+      CTRL.r = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      CTRL.r.outputColorSpace = T.LinearSRGBColorSpace;
+      CTRL.mat = new T.ShaderMaterial({ uniforms: { uNear: { value: 1 }, uFar: { value: 20 } }, side: T.DoubleSide,
+        vertexShader: "varying float vZ; void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vZ = -mv.z; gl_Position = projectionMatrix * mv; }",
+        fragmentShader: "uniform float uNear; uniform float uFar; varying float vZ; void main(){ float d = clamp((vZ-uNear)/(uFar-uNear),0.0,1.0); gl_FragColor = vec4(vec3(1.0-d),1.0); }" });
+    }
+    CTRL.r.setSize(W, H, false);
+    return CTRL.r;
+  }
+  // ближе — светлее; нормировка по шоту: от ближайшего до дальнего объекта в кадре (с запасом)
+  function depthRange(c, t0, t1) {
+    let near = 1e9, far = 0;
+    for (const t of [t0, (t0 + t1) / 2, t1]) {
+      const cs = camFor(c, t);
+      for (const o of PV.sceneAt(t)) {
+        if (o.w > 30 || o.d > 30) continue;           // дорога/холмы на горизонте — не задают диапазон
+        const d = Math.hypot(o.x - cs.x, o.y - cs.y, (o.dz || 0) + o.h / 2 - cs.z), r = Math.hypot(o.w, o.d, o.h) / 2;
+        near = Math.min(near, Math.max(0.1, d - r)); far = Math.max(far, d + r);
+      }
+    }
+    if (!(far > near)) { near = 0.5; far = 20; }
+    return { near: Math.max(0.05, near * 0.85), far: far * 1.25 + 1 };
+  }
+  function renderDepth(c, t, W, H, range) {
+    const T = window.THREE, sc = PV.scene, r = depthPass(W, H), keepT = PV.S.T;
+    PV.S.T = t; PV.syncMeshes(PV.sceneAt(t));
+    const bg = sc.background, fog = sc.fog, grid = window.__GRID, gv = grid && grid.visible;
+    sc.background = new T.Color(0, 0, 0); sc.fog = null; if (grid) grid.visible = false;
+    sc.overrideMaterial = CTRL.mat; CTRL.mat.uniforms.uNear.value = range.near; CTRL.mat.uniforms.uFar.value = range.far;
+    try { r.render(sc, threeCam(camFor(c, t), W, H)); return r.domElement.toDataURL("image/png"); }
+    finally { sc.overrideMaterial = null; sc.background = bg; sc.fog = fog; if (grid) grid.visible = gv; PV.S.T = keepT; PV.syncMeshes(PV.sceneAt(keepT)); }
+  }
+  async function controlMap(c, kind, tg, ct) {
+    const W = tg.width, Hh = tg.height;
+    let times = [c.t0 + 0.02];
+    if (ct.is_video) {
+      const fps = (B.form().fps || 16), n = (await H_api("/api/frames_for?model_id=" + encodeURIComponent(tg.model_id) + "&seconds=" + Math.max(1, Math.min(10, c.dur)))).frames;
+      times = Array.from({ length: n }, (_, i) => Math.min(c.t0 + c.dur - 0.01, c.t0 + 0.02 + i / fps));
+    }
+    let frames;
+    if (kind === "pose") frames = times.map((t) => ({ people: peopleAt(t), camera: camFor(c, t) }));
+    else { const rg = depthRange(c, times[0], times[times.length - 1]); frames = times.map((t) => renderDepth(c, t, W, Hh, rg)); }
+    say(`Карта ${kind === "pose" ? "позы" : "глубины"}: ${frames.length} кадр(ов)…`);
+    return H.api("/api/scene/control", { kind, width: W, height: Hh, fps: B.form().fps || 16, frames });
+  }
+  const H_api = (u) => fetch(u).then((r) => r.json()).then((j) => { if (!j.ok) throw new Error(j.error); return j.data; });
+
   const shotsSorted = () => PV.S.cams.slice().sort((a, b) => a.t0 - b.t0);
   const clipOf = () => (PV.CLIPS || []).find((x) => x.id === PV.CUR) || null;
   const label = (c) => { const cl = clipOf(), i = shotsSorted().indexOf(c) + 1; return `Блок ${cl ? cl.order : "?"} · шот ${i}`; };
@@ -73,10 +143,21 @@
   }
   async function shoot(c) {
     if (!B) { say("«Снять» работает в окне GenStudio"); return null; }
-    const tg = B.target(), r = await promptFor(c);
-    const params = B.params(r.prompt, c.dur);
-    params.scene_ref = { project: H.project, clip: PV.CUR, cam: c.id, label: label(c) };
-    const j = await H.api("/api/generate", { model_id: tg.model_id, mode_id: tg.mode_id, params, files: {} });
+    const tg = B.target(), ct = CTRL.kind !== "none" ? B.controlTarget() : null;
+    const mode_id = ct ? ct.mode_id : tg.mode_id;
+    const r = await H.api("/api/scene/shot_prompt", { model_id: tg.model_id, mode_id, width: tg.width, height: tg.height, shot: shotData(c, !(ct ? ct.is_video : tg.is_video)) });
+    const params = B.params(r.prompt, c.dur), files = {};
+    if (ct) {
+      const map = await controlMap(c, CTRL.kind, tg, ct);
+      const role = map.kind === "video" ? "control_video" : "control_image";
+      files[ct.roles.includes(role) ? role : ct.roles[0]] = map.token;
+      params.control_preprocess = "none"; params.ref_size = "custom";
+      if (ct.is_video) { params.seconds = Math.max(1, Math.min(10, c.dur)); delete params.photo; } else { params.photo = true; delete params.seconds; }
+      CTRL.thumbs[`${PV.CUR}/${c.id}`] = { url: map.url, kind: map.kind, map: CTRL.kind };
+      try { localStorage.setItem("gs-scene-ctrl-thumbs", JSON.stringify(CTRL.thumbs)); } catch (e) { /* */ }
+    }
+    params.scene_ref = { project: H.project, clip: PV.CUR, cam: c.id, label: label(c), control: ct ? CTRL.kind : "" };
+    const j = await H.api("/api/generate", { model_id: tg.model_id, mode_id, params, files });
     B.refresh();
     return j;
   }
@@ -95,7 +176,15 @@
     box.append($h("div", { class: "sec" },
       $h("h3", { text: "Снять шоты блока" }),
       $h("p", { class: "hint", text: tg ? `Модель: ${tg.model_name} · ${tg.mode_title} · ${tg.width}×${tg.height}. Сменить — на вкладке «Создать».` : "Откройте «Сцену» в окне GenStudio." }),
-      tg && tg.control ? $h("p", { class: "hint", text: "Карты позы/глубины из 3D для этого режима появятся в следующей версии — пока шот снимается по словам; пример для режима можно положить на «Создать»." }) : null,
+      (() => {
+        const ct = B ? B.controlTarget() : null;
+        const sel = $h("select", { "aria-label": "Подсказка из 3D", onchange: (e) => { CTRL.kind = e.target.value; localStorage.setItem("gs-scene-ctrl", CTRL.kind); render(); } },
+          ["pose", "depth", "none"].map((v) => { const o = $h("option", { value: v }, { pose: "поза", depth: "глубина", none: "нет" }[v]); if (v === CTRL.kind) o.selected = true; return o; }));
+        return $h("div", {},
+          $h("label", { class: "f inl" }, $h("span", { text: "Подсказка из 3D" }), sel),
+          $h("p", { class: "hint", text: !ct ? "У выбранной модели нет режима управления — шот снимается только по словам. Поза/глубина из 3D работают с Z-Image-Turbo, Qwen-Image, Wan 2.2 5B (управление), LTX-2.3."
+            : CTRL.kind === "none" ? "Только по словам." : `Режим «${ct.title}»: из 3D рендерится карта ${CTRL.kind === "pose" ? "позы (OpenPose)" : "глубины"}${ct.is_video ? " — видео на всю длину шота" : ""} и уходит вместе с промптом.` }));
+      })(),
       $h("p", { class: "hint", text: "Каждый шот — отдельная генерация: действие шота, внешность персонажей (ассеты), поза и место из 3D, обстановка блока, кадр и движение камеры." }),
       $h("div", { class: "btnrow" },
         $h("button", { class: "primary", onclick: async (e) => {
@@ -109,8 +198,11 @@
       const thumb = res && res.outputs && res.outputs[0] ? (res.outputs[0].kind === "video"
         ? $h("video", { src: B.fileUrl(res.outputs[0].path) + "#t=0.1", muted: true, preload: "metadata" })
         : $h("img", { src: B.fileUrl(res.outputs[0].path), alt: "" })) : $h("div", { class: "gs-ph", text: "не снят" });
+      const ctl = CTRL.thumbs[`${PV.CUR}/${c.id}`];
+      const ctlEl = ctl ? (ctl.kind === "video" ? $h("video", { src: ctl.url + "#t=0.1", muted: true, preload: "metadata", title: "Карта из 3D" })
+        : $h("img", { src: ctl.url, alt: "", title: "Карта из 3D" })) : null;
       const pre = $h("pre", { hidden: !open[c.id] }, open[c.id] || "");
-      box.append($h("div", { class: "gs-shot" }, thumb,
+      box.append($h("div", { class: "gs-shot" }, $h("div", { class: "gs-thumbs" }, thumb, ctlEl),
         $h("div", {},
           $h("b", { text: /^шот\s*\d/i.test(c.name || "") ? c.name : `${label(c).split(" · ")[1]} · ${c.name || c.id}` }),
           $h("div", { class: "hint", text: `${c.t0.toFixed(1)}–${(c.t0 + c.dur).toFixed(1)} с · ${c.f} мм · ${(PV.MOVES[c.move] || {}).ru || c.move}` }),
@@ -121,7 +213,7 @@
           pre)));
     }
   }
-  window.GSShots = { render, shotData, skeleton, promptFor, shoot };
+  window.GSShots = { render, shotData, skeleton, promptFor, shoot, controlMap, camFor, threeCam, renderDepth, CTRL };
   document.querySelector(".tabs").addEventListener("click", () => setTimeout(render, 0));
   setInterval(() => { if (!box.closest(".tab").hidden) { const n = (B && B.history() || []).length; if (n !== render._n) { render._n = n; render(); } } }, 3000);
   render();

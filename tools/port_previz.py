@@ -82,6 +82,32 @@ PAGE_PATCHES = [
 ]
 
 
+def _slice(src: str, start: str, end: str) -> str:
+    a = src.index(start)
+    return src[a:src.index(end, a)]
+
+
+def engine_module(app: str) -> str:
+    """Общий 3D-движок фигур: риг превиза (rigPose/rigIK/buildRig/applyRig) как ES-модуль — им рисует фигуры и
+    панель «Камера» на «Создать» (одни и те же манекены в «Сцене» и в «Камере»)."""
+    rig = _slice(app, "function rv(", "function rigMotion(")
+    ik = _slice(app, "function rigIK(", "function actW(")
+    return ("// Сгенерировано tools/port_previz.py из кода «Превиз Omni» — не править руками.\n"
+            "import * as THREE from \"../vendor/three/three.module.js\";\n"
+            "function M(color,extra){return new THREE.MeshStandardMaterial(Object.assign({color,roughness:.85},extra||{}));}\n"
+            + rig + ik +
+            "/** Фигура превиза в позе: o = {kind:'person'|'dog'|'bush', h, w, d, color, lean, hf, __acts}; локально x — левая\n"
+            " *  сторона фигуры, y — вверх, z — вперёд (как у камеры GenStudio: объект смотрит на +Z). */\n"
+            "export function figure(o, t = 0, k = 0, ph = 0) {\n"
+            "  const b = new THREE.Group();\n"
+            "  if (!buildRig(o, b)) return null;\n"
+            "  if (!b.userData.rig.static) applyRig(b, rigPose(o, t, k, ph));\n"
+            "  const P = rigPose(o, t, k, ph); if (P.whole) b.rotation.x = P.whole * Math.PI / 180;\n"
+            "  b.userData.joints = P.joints || null; return b;\n"
+            "}\n"
+            "export { rigPose, rigIK, applyRig, buildRig };\n")
+
+
 def port(src: Path = SRC, out: Path = OUT) -> list[str]:
     html = src.read_text("utf-8")
     m = re.search(r'<script src="https://cdnjs\.cloudflare\.com/ajax/libs/three\.js/r128/three\.min\.js"></script>\s*<script>\n?(.*)</script>',
@@ -116,6 +142,8 @@ def port(src: Path = SRC, out: Path = OUT) -> list[str]:
     if "googleapis" in page or "cdnjs" in page:
         raise SystemExit("остались внешние ссылки")
     out.mkdir(parents=True, exist_ok=True)
+    (out / "engine.js").write_text(engine_module(app), "utf-8")
+    notes.append("ok: engine.js — риг превиза для панели «Камера»")
     (out / "index.html").write_text(page, "utf-8")
     (out / "app.js").write_text("// Порт «Превиз Omni» (tools/port_previz.py) — не править руками, правки — заплатками в порте.\n"
                                 + app.strip() + "\n", "utf-8")

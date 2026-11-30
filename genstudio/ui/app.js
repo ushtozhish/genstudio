@@ -3522,7 +3522,8 @@ function camBuildControls() {
       if (!it) { toast("В последних работах камера не задавалась", "err"); return; }
       for (const k of Object.keys(cam)) delete cam[k]; Object.assign(cam, { ...it.params.camera, enabled: true });
       if (CAM.view) CAM.view.animateTo({ ...F.camera }); camBuildControls(); camChanged();
-    } }, "Как на последней генерации")));
+    } }, "Как на последней генерации"),
+    h("button", { type: "button", class: "btn small", title: "Камера текущего шота из вкладки «Сцена» (тот же движок и те же слова): положение относительно героя, объектив, завал, движение", onclick: camFromScene }, "Из «Сцены»: текущий шот")));
   camSyncSliders();
   camRenderDyn();
 }
@@ -3918,8 +3919,33 @@ window.GSBridge = {
     for (const o of (md && md.options) || []) if (F.opts[o.id] !== undefined) p[o.id] = F.opts[o.id];
     return p;
   },
+  // режим управления (поза/глубина) у выбранной модели — для «Подсказки из 3D»
+  controlTarget() {
+    const m = curModel(); if (!m) return null;
+    const cm = (m.modes || []).find((x) => x.reference && x.reference.kind === "control" && !x.missing_mb);
+    return cm ? { mode_id: cm.id, title: cm.title, is_video: !!cm.is_video, accept: cm.reference.accept || "media", roles: cm.reference.roles } : null;
+  },
   history() { return S.history || []; },
   fileUrl,
   refresh() { loadHistory(); },
   openTasks() { switchTab("create"); setTimeout(() => { const g = $("#histGrid"); if (g) g.scrollIntoView({ block: "start" }); }, 80); },
 };
+
+
+// «Камера» ← текущий шот «Сцены»: камера превиза → состояние camera.py на сервере (как при «Снять шот»)
+async function camFromScene() {
+  const fr = $("#sceneFrame"), w = fr && fr.contentWindow;
+  const G = w && w.GSShots, PV = w && w.__PV;
+  if (!G || !PV || !PV.S) { toast("Откройте вкладку «Сцена» с проектом — камера возьмётся из выбранного там шота", "err"); return; }
+  const c = PV.activeCam(); if (!c) { toast("В сцене нет камер", "err"); return; }
+  const md = curMode();
+  let r;
+  try { r = await api("/api/scene/shot_prompt", { model_id: F.model, mode_id: F.mode, width: F.width, height: F.height, shot: G.shotData(c, !(md && md.is_video)) }); } catch (e) { return; }
+  const cam = F.camera;
+  for (const k of Object.keys(cam)) delete cam[k];
+  Object.assign(cam, { ...r.camera, enabled: true });
+  if (CAM.view) CAM.view.animateTo({ ...cam });
+  camBuildControls(); camChanged();
+  const cl = (PV.CLIPS || []).find((x) => x.id === PV.CUR);
+  toast(`Камера из «Сцены»: ${cl ? "Блок " + cl.order + " · " : ""}${c.name || c.id}`, "ok");
+}

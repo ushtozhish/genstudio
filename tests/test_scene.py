@@ -90,7 +90,8 @@ def test_shot_prompt_photo():
     r = SP.build(SHOT, "photo_nl", False, False, 16 / 9)
     p = r["prompt"]
     assert p.startswith("Abai stands alone in the steppe, holding Piala on his open palm.")
-    assert "Abai (a heavyset man in a dark navy quilted jacket): standing, left arm at the side, right arm raised" in p
+    # текст шота говорит о ладони → руки рига не описываются (не спорим со сценарием), поза «стоит» остаётся
+    assert "Abai (a heavyset man in a dark navy quilted jacket): standing; in the centre" in p and "arm" not in p.split("Abai (")[1]
     assert "in the centre of the frame, about 4 m from the camera, facing the camera" in p
     assert "Atmosphere of the whole scene" in p
     assert "Full shot, eye-level, front view, shot on a 35mm lens" in p
@@ -107,7 +108,7 @@ def test_shot_prompt_video_and_tags():
     i2v = SP.build(SHOT, "video", True, True, 16 / 9)
     assert "eye-level" not in i2v["prompt"]                              # кадр задаёт картинка — только движение
     t = SP.build(SHOT, "anima_tags", False, False, 16 / 9)
-    assert "solo, standing, arm up" in t["prompt"] and "facing viewer" in t["prompt"]
+    assert "solo, standing, arm up" in t["prompt"] and "facing viewer" in t["prompt"]   # теги — по ригу
     # камера справа от персонажа (его правая сторона — восток) → профиль/3/4
     side = dict(SHOT, camera={**SHOT["camera"], "x": 4, "y": 0, "yaw": 270})
     s = SP.build(side, "photo_nl", False, False, 16 / 9)
@@ -165,3 +166,31 @@ def test_e2e_shoot_shot_job(env):
             h = (await c.api("/api/history"))[0]["params"]
             assert h["scene_ref"] == ref
     asyncio.run(main())
+
+
+def test_regression_block2_pose_does_not_contradict_action():
+    """Блок 2 «Степь: пиала и катана» (реальные данные): шот 1 говорит «right arm extended … on his open right palm» —
+    поза рига (руки вдоль тела, действий reach нет) не должна сказать «arms at the sides»; шот 2 (видео) — опускается
+    на колено: поза «standing»/«kneeling» берётся из текста, а не из рига."""
+    scene = json.loads(FX["clips/clip2"]["scene"])
+    cams = {c["id"]: c for c in scene["cams"]}
+    abai = _person("@Abai", 0, 0)                       # риг в начале шота: стоит, руки вдоль тела
+    kneel = _person("@Abai", 0, 0)
+    kneel["joints"].update(pelvis=(0, 0, 0.55), kneeL=(-0.1, 0.2, 0.05), ankleL=(-0.1, -0.25, 0.06),
+                           kneeR=(0.1, 0.4, 0.5), ankleR=(0.1, 0.42, 0.07), hipL=(-0.1, 0, 0.53), hipR=(0.1, 0, 0.53),
+                           chest=(0, 0, 0.98), neck=(0, 0, 1.1), head=(0, 0, 1.22), face=(0, 0.12, 1.22))
+    for cid, people_end in (("c1", None), ("c2", [kneel])):
+        c = cams[cid]
+        shot = {"act": c["act"], "fin": c["fin"], "people": [abai], "people_end": people_end, "props": [],
+                "camera": {"x": c["x"], "y": c["y"], "z": c["z"], "yaw": 0, "pitch": 0, "f": c["f"], "move": c["move"], "amt": 0},
+                "target": {"x": 0, "y": 0, "z": 1.62, "base": 0, "forward": (0, 1), "kind": "person"}, "env": ""}
+        # камера смотрит на Абая
+        import math
+        shot["camera"]["yaw"] = math.degrees(math.atan2(-c["x"], -c["y"])) % 360
+        for fam, vid in (("photo_nl", False), ("video", True)):
+            p = SP.build(shot, fam, vid, False, 16 / 9)["prompt"]
+            pose_part = p.split("Abai: ", 1)[1] if "Abai: " in p else ""
+            assert "arms at the sides" not in p and "right arm at the side" not in p, (cid, fam, p)
+            if cid == "c2":
+                assert "standing" not in pose_part and "kneeling" not in pose_part, (fam, p)
+                assert "by the end of the shot" not in p, p           # смена позы уже в тексте шота

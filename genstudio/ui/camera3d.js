@@ -3,6 +3,7 @@
 // Геометрия совпадает с genstudio/camera.py: длинная сторона кадра = 36 мм, азимут 0 — камера спереди,
 // +90 — слева от объекта (объект смотрит вдоль +Z, его левая сторона — +X).
 import * as THREE from "./vendor/three/three.module.js";
+import { figure } from "./previz/engine.js";
 
 const D2R = Math.PI / 180;
 
@@ -27,27 +28,11 @@ const MAT = {
   lensm: new THREE.MeshStandardMaterial({ color: 0x6aa3ff, roughness: 0.3 }),
 };
 
-function capsule(r, len, mat) { return new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 12), mat); }
 
-// манекен ≈1,75 м: ступни, ноги, таз, торс, шея, голова, руки с кистями; лицо — глаза и маленький нос (без ярких деталей)
+// фигуры — общим движком «Сцены» (риг «Превиз Omni», previz/engine.js): тот же манекен, что в «Сцене»
 function person(mat) {
-  const g = new THREE.Group();
-  const add = (m, x, y, z) => { m.position.set(x, y, z); g.add(m); return m; };
-  for (const sx of [-1, 1]) {
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.24), mat), 0.1 * sx, 0.03, 0.05);           // ступня
-    add(capsule(0.06, 0.36, mat), 0.1 * sx, 0.3, 0);                                                     // голень
-    add(capsule(0.075, 0.34, mat), 0.1 * sx, 0.7, 0);                                                    // бедро
-    const ua = add(capsule(0.048, 0.24, mat), 0.215 * sx, 1.32, 0); ua.rotation.z = 0.06 * sx;          // плечо
-    const fa = add(capsule(0.04, 0.22, mat), 0.23 * sx, 1.03, 0.01); fa.rotation.z = 0.04 * sx;         // предплечье
-    add(new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 10), mat), 0.235 * sx, 0.84, 0.015).scale.set(0.8, 1.2, 0.6);  // кисть
-  }
-  add(new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 14), mat), 0, 0.93, 0).scale.set(1.05, 0.62, 0.72);    // таз
-  add(capsule(0.15, 0.3, mat), 0, 1.22, 0).scale.set(1.12, 1, 0.62);                                           // торс
-  add(new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.1, 12), mat), 0, 1.53, 0);                      // шея
-  add(new THREE.Mesh(new THREE.SphereGeometry(0.105, 22, 16), mat), 0, 1.635, 0).scale.set(0.86, 1.1, 0.98);   // голова
-  for (const sx of [-1, 1]) add(new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 6), MAT.eye), 0.034 * sx, 1.645, 0.093);
-  add(new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 8), mat), 0, 1.615, 0.1).scale.set(0.8, 1.1, 1);     // нос
-  return g;
+  const col = "#" + mat.color.getHexString();
+  return figure({ id: "p", kind: "person", h: 1.75, w: 0.55, d: 0.35, color: col, lean: 0, hf: 1, __acts: [] });
 }
 
 // плоская стрелка на полу: куда смотрит объект (его «перед»)

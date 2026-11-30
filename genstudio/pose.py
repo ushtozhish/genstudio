@@ -216,7 +216,11 @@ def frame_position(p: V, cam: dict) -> dict | None:
     aspect = float(cam.get("aspect", 16 / 9))
     tx = math.tan(hf / 2)
     ty = tx / aspect
-    return {"x": dot(d, right) / z / tx, "y": dot(d, upv) / z / ty, "depth": z, "dist": length(d)}
+    xr, yr = dot(d, right), dot(d, upv)
+    roll = math.radians(float(cam.get("roll") or 0))
+    if roll:   # превиз: камера повёрнута rotateZ(−roll) — в кадре точки поворачиваются на +roll
+        xr, yr = xr * math.cos(roll) - yr * math.sin(roll), xr * math.sin(roll) + yr * math.cos(roll)
+    return {"x": xr / z / tx, "y": yr / z / ty, "depth": z, "dist": length(d)}
 
 
 def placement(sk: dict, cam: dict) -> dict:
@@ -252,11 +256,71 @@ def placement(sk: dict, cam: dict) -> dict:
                      f"{where}, close to the camera, {facing}"}
 
 
-def describe(people: list[dict], props: list[dict], cam: dict | None, looks: dict | None = None) -> list[dict]:
-    """Все персонажи кадра → [{tag, text}], ближние к камере — первыми; «in front of / behind» — между ними."""
+# ---------------------------------------------------------------- текст шота главнее позы рига
+_DEFER = [
+    ("posture", r"\b(kneel\w*|knee[s]? (on|to)|on (one|both|his|her) knees?|sit\w*|seated|lies|lying|lie down|lay down|"
+                r"crouch\w*|squat\w*|stand(s|ing)? up|gets? up|rises?|lowers? (himself|herself|themselves)|"
+                r"on all fours|falls?|jump\w*|walk\w*|run\w*)\b"),
+    ("lean", r"\b(lean\w*|bend\w* (forward|over|down)|bows?|bowing|hunch\w*)\b"),
+    ("head", r"\b(head|looks?|looking|gaze\w*|glanc\w*|nods?|nodding|turns? (to|toward)|stares?|eyes)\b"),
+    ("armL", r"\b(left (arm|hand|palm|fist|elbow)|both (arms|hands)|his hands|her hands|their hands|arms|hands)\b"),
+    ("armR", r"\b(right (arm|hand|palm|fist|elbow)|both (arms|hands)|his hands|her hands|their hands|arms|hands)\b"),
+    ("legs", r"\b(legs?|feet|foot|knees?|kicks?|steps?|stepping)\b"),
+]
+
+
+def deferred_parts(text: str) -> set[str]:
+    """Что текст шота уже говорит о теле — эти части поза из рига не описывает (не противоречим сценарию)."""
+    import re as _re
+    t = (text or "").lower()
+    out = {k for k, pat in _DEFER if _re.search(pat, t)}
+    # «arm/hand/palm» без стороны («his arm extended», «on his palm») — неизвестно какая: обе руки
+    if _re.search(r"\b(arm|hand|palm)\b", t) and not _re.search(r"\b(left|right) (arm|hand|palm)\b", t):
+        out |= {"armL", "armR"}
+    return out
+
+
+def words(pose: dict, drop: set[str] | None = None) -> str:
+    """Фраза позы без частей из drop (posture, lean, head, armL, armR, legs)."""
+    drop = drop or set()
+    arms = {k: v for k, v in pose["arms"].items() if "arm" + k not in drop}
+    parts = ([] if "posture" in drop else [pose["posture"]]) + \
+        [x for k, x in (("lean", pose["lean"]), ("head", pose["head"])) if x and k not in drop] + \
+        ([_arms_text(arms)] if arms else []) + ([] if "legs" in drop else list(pose["legs"]))
+    return ", ".join(p for p in parts if p)
+
+
+def changes(a: dict, b: dict, drop: set[str] | None = None) -> str:
+    """Поза в начале (a) → в конце шота (b): что изменилось, по-английски; '' — ничего."""
+    drop = drop or set()
+    out = []
+    if a["posture"] != b["posture"] and "posture" not in drop:
+        out.append(b["posture"])
+    if a["lean"] != b["lean"] and "lean" not in drop:
+        out.append(b["lean"] or "upright")
+    if a["head"] != b["head"] and "head" not in drop and b["head"]:
+        out.append(b["head"])
+    for s in ("L", "R"):
+        if a["arms"].get(s) != b["arms"].get(s) and "arm" + s not in drop and b["arms"].get(s):
+            out.append(b["arms"][s])
+    return ", ".join(out)
+
+
+def describe(people: list[dict], props: list[dict], cam: dict | None, looks: dict | None = None,
+             text: str = "", people_end: list[dict] | None = None) -> list[dict]:
+    """Все персонажи кадра → [{tag, text}], ближние к камере — первыми; «in front of / behind» — между ними.
+    text — действие шота: части тела, о которых он говорит, поза рига не описывает. people_end — скелеты
+    в конце шота (видео): изменения позы — «by the end, …»."""
+    drop = deferred_parts(text)
+    ends = {sk.get("id") or sk.get("tag"): sk for sk in people_end or []}
     out = []
     for sk in people:
         pose = classify(sk, props)
+        pose["words"] = words(pose, drop)
+        end = ends.get(sk.get("id") or sk.get("tag"))
+        if end is not None:
+            ch = changes(pose, classify(end, props), drop)
+            pose["end"] = ch
         pl = placement(sk, cam) if cam else {"in_frame": True, "words": "", "depth": 0}
         if cam and not pl.get("in_frame", True):
             continue
@@ -272,7 +336,9 @@ def describe(people: list[dict], props: list[dict], cam: dict | None, looks: dic
             elif i > 0 and r["depth"] - out[0]["depth"] > 1.0:
                 rel = f"behind {out[0]['name']}"
         who = r["name"] + (f" ({r['look']})" if r["look"] else "")
-        bits = [r["pose"]["words"]] + [x for x in (r["place"].get("words"), rel) if x]
+        bits = [x for x in (r["pose"]["words"], r["place"].get("words"), rel) if x]
+        if r["pose"].get("end"):
+            bits.append("by the end of the shot: " + r["pose"]["end"])
         r["text"] = f"{who}: " + "; ".join(bits)
     return out
 
