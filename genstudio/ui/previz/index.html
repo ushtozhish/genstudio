@@ -1,0 +1,607 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Сцена — GenStudio</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: plan view | camera viewfinder + transport + camera rig controls + readout | object inspector — a previz cart. Single dark look on purpose: a viewfinder world. */
+:root{
+  --bg:#12181e;
+  --panel:#19212a;
+  --panel2:#202a34;
+  --line:#33404c;
+  --fg:#e6ecef;
+  --muted:#8a949c;
+  --copper:#d08a55;
+  --copper-deep:#B0683A;
+  --steel:#7fa6c4;
+  --warn:#d9b45c;
+  --bad:#d0564a;
+  --good:#86b394;
+  --f-display:'Barlow Condensed','Arial Narrow',sans-serif;
+  --f-body:'IBM Plex Sans',system-ui,-apple-system,sans-serif;
+  --f-mono:'IBM Plex Mono',ui-monospace,Menlo,monospace;
+  color-scheme:dark;
+}
+html,body{background:var(--bg);color:var(--fg)}
+body{font-family:var(--f-body);font-size:14px;line-height:1.45;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:14px 40px}
+h1,h2,h3{font-family:var(--f-display);font-weight:600;letter-spacing:.02em;margin:0;text-wrap:balance}
+h1{font-size:30px;line-height:1}
+h2{font-size:19px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+h3{font-size:16px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.mono{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+button{font:500 13px var(--f-body);color:var(--fg);background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:6px 11px;cursor:pointer}
+button:hover{border-color:var(--copper)}
+button.on{border-color:var(--copper);color:#f3d2b8}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--copper);outline-offset:1px}
+button.primary{background:var(--copper-deep);border-color:var(--copper-deep);color:#fff}
+button.danger:hover{border-color:var(--bad);color:var(--bad)}
+button.small{padding:3px 8px;font-size:12px}
+input,select,textarea{font:13px var(--f-mono);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:5px 7px;width:100%;min-width:0;box-sizing:border-box}
+input[type=color]{padding:2px;height:30px}
+input[type=range]{padding:0;border:0;background:transparent;accent-color:var(--copper);height:22px}
+input[type=checkbox]{width:auto;accent-color:var(--copper)}
+input:disabled,select:disabled{opacity:.45}
+textarea{resize:vertical;line-height:1.5}
+
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between;margin-bottom:14px}
+.top p{margin:6px 0 0;color:var(--muted);font-size:13px}
+.hbtns{display:flex;gap:8px;flex-wrap:wrap}
+
+.grid{display:grid;gap:14px;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) 310px;align-items:start}
+@media (max-width:1280px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}.insp{grid-column:1/-1}.insp .cols{grid-template-columns:repeat(auto-fit,minmax(270px,1fr))}}
+@media (max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.ph{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.hint{margin:0;color:var(--muted);font-size:12px}
+
+.canvaswrap{position:relative;aspect-ratio:1/1.1;max-height:72vh;width:100%;border-radius:6px;overflow:hidden;background:#151c23}
+#top{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+
+.view{position:relative;width:100%;aspect-ratio:16/9;max-width:100%;background:#0b0f13;border-radius:4px;overflow:hidden}
+.view canvas{display:block;width:100%!important;height:100%!important}
+#thirds{position:absolute;inset:0;pointer-events:none;background:
+ linear-gradient(to right,transparent calc(33.333% - .5px),rgba(255,255,255,.18) calc(33.333% - .5px),rgba(255,255,255,.18) calc(33.333% + .5px),transparent calc(33.333% + .5px),transparent calc(66.666% - .5px),rgba(255,255,255,.18) calc(66.666% - .5px),rgba(255,255,255,.18) calc(66.666% + .5px),transparent calc(66.666% + .5px)),
+ linear-gradient(to bottom,transparent calc(33.333% - .5px),rgba(255,255,255,.18) calc(33.333% - .5px),rgba(255,255,255,.18) calc(33.333% + .5px),transparent calc(33.333% + .5px),transparent calc(66.666% - .5px),rgba(255,255,255,.18) calc(66.666% - .5px),rgba(255,255,255,.18) calc(66.666% + .5px),transparent calc(66.666% + .5px))}
+#labels{position:absolute;inset:0;pointer-events:none}
+.crop{position:absolute;left:0;right:0;height:11.9%;background:rgba(5,8,10,.5);pointer-events:none}
+.crop.t{top:0;border-bottom:1px dashed rgba(217,180,92,.7)}.crop.b{bottom:0;border-top:1px dashed rgba(217,180,92,.7)}
+.crop span{position:absolute;right:6px;bottom:2px;font:500 10px var(--f-mono);color:rgba(217,180,92,.9)}
+.warn{font:12px/1.5 var(--f-mono);color:var(--warn);margin:0}
+.warn.bad{color:var(--bad)}
+#applyMsg{min-height:1em}
+.proj{margin-bottom:14px}.clips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}.clip{flex:0 0 auto;width:220px;text-align:left;display:flex;flex-direction:column;gap:3px}.clip b{font-weight:600}.clip small{color:var(--muted);font-size:11.5px;white-space:normal;line-height:1.35}.clip.on{border-color:var(--copper);background:var(--panel2)}.asset{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:start;padding:8px 0;border-top:1px solid var(--line)}.asset details textarea{margin:4px 0}.pill.need{background:rgba(217,180,92,.18);color:var(--warn)}.line{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--line)}.line .btnrow{align-items:center}.line .hint{flex:1}.ln{position:absolute;top:44px;height:15px;border-radius:3px;background:rgba(134,179,148,.3);border:1px solid rgba(134,179,148,.8);font:10.5px var(--f-mono);color:var(--fg);padding:0 4px;box-sizing:border-box;white-space:nowrap;overflow:hidden}
+#hud{position:absolute;left:8px;top:6px;font:500 11px var(--f-mono);color:#fff;background:rgba(18,24,30,.7);padding:2px 7px;border-radius:3px;pointer-events:none}
+.lbl{position:absolute;transform:translate(-50%,-100%);font:500 11px var(--f-mono);color:#fff;background:rgba(18,24,30,.72);padding:1px 5px;border-radius:3px;white-space:nowrap}
+.viewfail{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);padding:16px;text-align:center}
+
+.transport{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.transport input[type=range]{flex:1 1 200px}
+.transport .t{font:13px var(--f-mono);font-variant-numeric:tabular-nums;min-width:110px}
+.transport select{width:auto}
+.transport label{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.lanes{position:relative;height:64px;background:var(--bg);border:1px solid var(--line);border-radius:5px;cursor:pointer;overflow:hidden}
+.seg{position:absolute;top:4px;height:20px;border-radius:3px;background:rgba(127,166,196,.25);border:1px solid rgba(127,166,196,.6);font:11px var(--f-mono);color:var(--fg);padding:1px 5px;box-sizing:border-box;white-space:nowrap;overflow:hidden}
+.seg.on{background:rgba(208,138,85,.3);border-color:var(--copper)}
+.kt{position:absolute;top:30px;width:9px;height:9px;transform:translateX(-50%) rotate(45deg);background:var(--warn)}
+.kt.other{background:rgba(217,180,92,.35);width:7px;height:7px;top:32px}
+.ph-line{position:absolute;top:0;bottom:0;width:2px;background:#fff;transform:translateX(-1px);pointer-events:none}
+
+.rig{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.sec{display:flex;flex-direction:column;gap:8px;background:var(--panel2);border-radius:8px;padding:10px;min-width:0}
+.rng{display:grid;grid-template-columns:1fr 74px;gap:6px;align-items:center}
+.rng .lab{grid-column:1/-1;font-size:11px;color:var(--muted);display:flex;justify-content:space-between}
+.clause{font:12px/1.5 var(--f-mono);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:6px 8px}
+
+.readout{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.kv{background:var(--panel2);border-radius:6px;padding:7px 9px;min-width:0}
+.kv b{display:block;font:500 10.5px var(--f-body);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:2px}
+.kv span{font-family:var(--f-mono);font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.kv.wide{grid-column:1/-1}
+.verdict{grid-column:1/-1;font-family:var(--f-display);font-size:24px;font-weight:600;letter-spacing:.02em;line-height:1.1}
+.verdict small{display:block;font:13px var(--f-mono);color:var(--muted);margin-top:3px}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:3px}
+.chip{font:12px var(--f-mono);border:1px solid var(--line);border-radius:999px;padding:1px 8px;background:var(--bg)}
+.chip.fg{border-color:var(--copper)}
+.chip.bg{opacity:.7}
+.chip.out{opacity:.45;text-decoration:line-through}
+
+.promptbox{display:flex;flex-direction:column;gap:6px}
+.shots{overflow-x:auto}
+.shots table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:6px}
+.shots th{text-align:left;font:500 10.5px var(--f-body);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:4px 6px;border-bottom:1px solid var(--line)}
+.shots td{padding:5px 6px;border-bottom:1px solid var(--line);font-family:var(--f-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.shots tr{cursor:pointer}
+.shots tr.on td{background:var(--panel2)}
+.shots td:first-child{font-family:var(--f-body);white-space:normal}
+.pill{display:inline-block;border-radius:4px;padding:0 6px;font-size:11.5px}
+.pill.ok{background:rgba(134,179,148,.18);color:var(--good)}
+.pill.jump{background:rgba(208,86,74,.2);color:var(--bad)}
+.pill.na{color:var(--muted)}
+
+.insp .cols{display:grid;grid-template-columns:1fr;gap:12px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px}
+.f{display:flex;flex-direction:column;gap:3px;min-width:0}
+.f span{font-size:11px;color:var(--muted)}
+.chk{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.btnrow{display:flex;flex-wrap:wrap;gap:6px}
+.keys{display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto}
+.key{display:flex;gap:6px;align-items:center;font:12px var(--f-mono);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:3px 6px}
+.key span{flex:1;min-width:0;overflow-wrap:anywhere}
+.legend{font:12px var(--f-mono);color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0}
+.legend dt{color:var(--fg)}
+.legend dd{margin:0}
+details summary{cursor:pointer;font:600 15px var(--f-display);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+details[open] summary{margin-bottom:8px}
+pre.map{white-space:pre-wrap;font:12px/1.5 var(--f-mono);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:8px;margin:0;max-height:300px;overflow:auto}
+.empty{color:var(--muted);font-size:13px;margin:0}
+
+#modal{position:fixed;inset:0;background:rgba(5,8,10,.82);display:grid;place-items:center;z-index:20;padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+#modal[hidden]{display:none}
+#modal .box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;max-width:min(1100px,100%);display:flex;flex-direction:column;gap:10px}
+#modal img{width:100%;border-radius:4px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Workstation: bar | script blocks (left) · camera view on top, plan + transport/sun below, timeline (centre) · tabbed inspector (right). */
+html,body{height:100%}
+body{padding-block:0;padding-left:0;padding-right:0;overflow:hidden}
+.app{height:100%;display:flex;flex-direction:column;padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px));box-sizing:border-box}
+.bar{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px 14px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.brand{display:flex;flex-direction:column;line-height:1.15}
+.brand b{font:600 21px var(--f-display);letter-spacing:.03em}
+.barbtns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+.msg{margin:0;min-width:0}
+.banner{grid-column:1/-1;margin:0}
+#dirty{color:var(--warn)}
+.drawer{position:absolute;right:0;top:100%;z-index:15;width:min(560px,100%);max-height:70vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+.work{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr) 360px;gap:12px;padding:10px 0}
+.script{min-height:0;overflow:hidden}
+.script .clips{display:flex;flex-direction:column;gap:6px;overflow:auto;max-height:42%;flex:none;padding-right:2px}
+.script .clip{width:100%;text-align:left;display:flex;flex-direction:column;gap:2px;padding:6px 9px}
+.script .clip b{font-weight:600}
+.script .clip small{color:var(--muted);font-size:11.5px;line-height:1.35;white-space:normal}
+.script .clip.on{border-color:var(--copper);background:var(--panel2)}
+.editor{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+.editor .grow{flex:1;min-height:0}
+.editor .grow textarea{flex:1;min-height:160px;font:14px/1.55 var(--f-body);resize:none}
+.views{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:2px}
+.vp{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px;min-width:0;display:flex;flex-direction:column;gap:6px}
+.vphead{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.vphead b{font:600 15px var(--f-display);letter-spacing:.04em;text-transform:uppercase}
+.monitor,.camvp .view{width:min(100%,calc(46vh * 16 / 9));margin:0 auto}
+.camvp .view{width:100%;aspect-ratio:16/9}
+.planbox{width:100%;aspect-ratio:16/9}
+.planbox .canvaswrap{aspect-ratio:auto;height:100%;max-height:none}
+.monitor [hidden]{display:none!important}
+.montabs{display:flex;gap:2px;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:2px}
+.montabs button{padding:3px 12px;font-size:12.5px;border:0;background:transparent}
+.montabs button.on{background:var(--copper);color:#1a1208}
+.montools{display:flex;gap:8px;align-items:center;margin-left:auto}
+.montools[hidden]{display:none}
+.camvp .transport{width:min(100%,calc(46vh * 16 / 9));margin:0 auto;box-sizing:border-box}
+.camvp .transport #time{flex:1;min-width:120px}
+.camvp .lanes{max-height:22vh;overflow:auto}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
+.planvp .canvaswrap{aspect-ratio:1/1;max-height:40vh;width:100%}
+.vptools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ctl{display:flex;flex-direction:column;gap:10px;min-width:0}
+.sunq{gap:8px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center}
+.views .readout{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.sunlbl{font:600 13px var(--f-body);color:#ffd99a}
+.row2s{display:flex;gap:10px;flex-wrap:wrap}
+.f.inl{flex-direction:row;align-items:center;gap:6px}
+.f.inl input{width:70px}
+.ctl .readout{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.ctl .verdict{font-size:19px}
+.side{min-height:0;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px;border-bottom:1px solid var(--line);background:var(--panel2)}
+.tabs button{padding:5px 9px;font-size:12.5px}
+.tab{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:10px}
+.tab[hidden]{display:none!important}
+.tab .rig{grid-template-columns:1fr}
+.shots{overflow-x:auto}
+@media (max-width:1250px){
+  .work{grid-template-columns:260px minmax(0,1fr)}
+  .side{grid-column:1/-1;max-height:70vh}
+  body{overflow:auto}.app{height:auto}
+}
+@media (max-width:820px){
+  .work{grid-template-columns:minmax(0,1fr)}
+  .script .clips{max-height:none}
+  .row2{grid-template-columns:minmax(0,1fr)}
+  .bar{grid-template-columns:minmax(0,1fr)}
+  .barbtns{justify-content:flex-start}
+}
+.chatmsg{background:var(--panel2);border:1px solid var(--copper);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.chatmsg textarea{font:13px/1.45 var(--f-mono)}
+#assetsBtn.alarm{border-color:var(--bad);background:rgba(208,86,74,.22);color:#ffd6d0}
+.asset.miss{background:rgba(208,86,74,.08);border-radius:6px;padding-inline:6px}
+.cmstate.ok{color:var(--good)}
+
+.pip{position:fixed;z-index:40;width:360px;min-width:220px;max-width:80vw;resize:horizontal;overflow:hidden;background:var(--panel);border:1px solid var(--copper);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
+.pip[hidden]{display:none}
+.piphead{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 6px 4px 10px;cursor:move;user-select:none;touch-action:none;background:var(--panel2);font-size:12.5px}
+.pipbody{padding:4px}
+.pip .view{width:100%;aspect-ratio:16/9;margin:0}
+.pip #hud{font-size:10px}
+
+.ck{position:absolute;top:44px;width:10px;height:10px;transform:translateX(-50%) rotate(45deg);background:var(--copper);border:1px solid #1a1208;pointer-events:none}
+.ck.other{opacity:.35}
+.keyctl{display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.autokey{display:inline-flex;gap:5px;align-items:center;padding:2px 8px;border:1px solid var(--line);border-radius:6px}
+.autokey:has(input:checked){border-color:var(--bad);color:#ffd6d0;background:rgba(208,86,74,.18)}
+.view.navving{cursor:grabbing}
+.view{cursor:grab;touch-action:none}
+.navhelpbtn{position:absolute;right:8px;bottom:22px;z-index:6;padding:2px 7px;font-size:11.5px;opacity:.8}
+.navhelp{position:absolute;left:8px;bottom:22px;z-index:6;max-width:min(430px,92%);background:rgba(12,16,20,.9);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.5;color:var(--ink)}
+.navhelp[hidden]{display:none}
+.navhelp b{color:#ffd99a;font-weight:600}
+.view.keyed{box-shadow:inset 0 0 0 2px var(--bad)}
+
+.navstrip{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;font-size:12px;line-height:1.3;padding:5px 7px;background:var(--panel2);border:1px solid var(--line);border-radius:7px}
+.navstrip .k{display:inline-flex;gap:4px;align-items:baseline;padding:2px 7px;border-radius:5px;background:rgba(255,255,255,.04);white-space:nowrap}
+.navstrip .k b{color:#ffd99a;font-weight:600}
+.navstrip .nslbl{font-weight:600;color:var(--muted);margin-right:2px}
+.navstrip .hide{margin-left:auto}
+.navstrip.min .k{display:none}
+
+.playbtn{min-width:46px;font-size:16px;line-height:1;padding:6px 12px}
+.tcbox{display:inline-flex;align-items:baseline;gap:6px;font:13px var(--f-mono);color:var(--muted)}
+.tc{width:76px;font:600 15px var(--f-mono);font-variant-numeric:tabular-nums;text-align:center;padding:4px 6px}
+.tctotal{font-variant-numeric:tabular-nums;white-space:nowrap}
+.camvp .lanes{overflow-x:hidden;cursor:ew-resize;user-select:none;touch-action:none}
+.ph-line{width:2px;background:#fff;z-index:3}
+.ph-line::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);border:7px solid transparent;border-top:9px solid #fff;border-bottom:0}
+
+.camvp .lanes{height:auto;min-height:0;max-height:26vh;overflow-y:auto;overflow-x:hidden;cursor:default;padding:0}
+.tl{position:relative;--lab:118px;padding-bottom:2px}
+.tl-row{display:grid;grid-template-columns:var(--lab) minmax(0,1fr);min-height:20px;border-bottom:1px solid rgba(255,255,255,.04)}
+.tl-lab{font-size:11.5px;color:var(--muted);padding:2px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-right:1px solid var(--line);background:var(--panel2)}
+.tl-lab.cam{color:#e8b48a}.tl-lab.obj{color:#d9c27a}
+.tl-track{position:relative;margin-right:8px;margin-left:6px}
+.tl-row.ruler .tl-track{height:18px;cursor:ew-resize;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),rgba(255,255,255,.05) calc(10% - 1px) 10%)}
+.tick{position:absolute;top:2px;transform:translateX(-50%);font:10px var(--f-mono);color:var(--muted);pointer-events:none}
+.tl .seg{top:2px;height:16px;font-size:10.5px;padding:0 5px;cursor:pointer}
+.tl .ln{position:absolute;top:2px;height:15px}
+.shotspan{position:absolute;top:8px;height:3px;background:rgba(208,138,85,.25);border-radius:2px;pointer-events:none}
+.tl-key{position:absolute;top:4px;width:11px;height:11px;transform:translateX(-50%) rotate(45deg);cursor:grab;border:1px solid #0d1114;z-index:2}
+.tl-key.cam{background:var(--copper)}.tl-key.obj{background:var(--warn)}
+.tl-key:hover{box-shadow:0 0 0 2px rgba(255,255,255,.5)}
+.tl-key.on{background:#fff;box-shadow:0 0 0 2px var(--copper)}
+.tl-ph{position:absolute;top:0;bottom:0;width:2px;background:#fff;z-index:4;pointer-events:none;left:calc(var(--lab) + 6px + (100% - var(--lab) - 14px) * var(--f));transform:translateX(-1px)}
+.tl-ph::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);border:7px solid transparent;border-top:9px solid #fff;border-bottom:0}
+
+.kmenu{position:fixed;z-index:60;min-width:220px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.5);display:flex;flex-direction:column}
+.kmenu[hidden]{display:none}
+.kmenu button{display:flex;justify-content:space-between;gap:16px;border:0;background:transparent;text-align:left;padding:6px 9px;font-size:13px}
+.kmenu button:hover:not(:disabled){background:var(--panel2)}
+.kmenu kbd{font:11px var(--f-mono);color:var(--muted)}
+
+.edbtns{flex-wrap:wrap;gap:6px}
+#dictBtn.rec{background:rgba(208,86,74,.25);border-color:var(--bad);color:#ffd6d0}
+#dictBtn.rec::before{content:"● ";color:#ff6a5a}
+#dictState{margin:0}
+
+.sunq{display:flex!important;flex-direction:column;gap:6px;align-items:stretch!important}
+.sunrow{width:100%;box-sizing:border-box;display:grid;grid-template-columns:62px minmax(0,1fr) 70px 12px;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
+.sunrow input[type=number]{width:70px}
+
+.script{display:flex;flex-direction:column;gap:8px}
+.ltabs{display:flex;gap:2px;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:2px;flex:none}
+.ltabs button{flex:1;border:0;background:transparent;padding:5px 8px;font-size:13px}
+.ltabs button.on{background:var(--copper);color:#1a1208}
+.lpane{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+.lpane[hidden]{display:none!important}
+.lpane[data-lpane="blocks"] .clips{max-height:none!important;flex:1;min-height:0;overflow:auto}
+.pickrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center;flex:none}
+.pickrow select{font-weight:600;min-width:0}
+
+.tl .seg{overflow:visible}
+.tl .seg .edge{position:absolute;top:-2px;bottom:-2px;right:-5px;width:10px;cursor:col-resize;z-index:3;border-radius:2px}
+.tl .seg .edge:hover,.tl .seg .edge:active{background:rgba(255,255,255,.35)}
+.tl .seg .edge::after{content:"";position:absolute;left:4px;top:3px;bottom:3px;width:2px;background:rgba(255,255,255,.45)}
+
+.tl .seg .sl{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:6px}
+.cnote{background:rgba(208,138,85,.12);border:1px solid var(--copper);border-radius:8px;padding:7px 9px;max-height:30vh;overflow:auto}
+.cnote .ph{display:flex;gap:8px;align-items:center}.cnote .ph button{margin-left:auto}
+.cnote p{margin:6px 0 0;white-space:pre-wrap;font-size:13px;line-height:1.45}
+
+.tl-row.tall{min-height:30px}
+.tl-act{position:absolute;top:17px;height:11px;border-radius:3px;background:rgba(150,120,220,.45);border:1px solid rgba(180,150,255,.8);cursor:grab;overflow:hidden;z-index:1;box-sizing:border-box}
+.tl-act.look{background:rgba(110,170,220,.4);border-color:rgba(140,200,255,.8)}
+.tl-act span{font:9.5px/9px var(--f-body);color:#e9e4ff;padding-left:3px;white-space:nowrap;pointer-events:none}
+.tl-act::after{content:"";position:absolute;right:0;top:0;bottom:0;width:6px;cursor:ew-resize;background:rgba(255,255,255,.25)}
+.actrow{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.actrow select{width:auto;max-width:48%}.actrow .f.inl input{width:58px}
+
+#dictState.dictwarn{background:rgba(217,180,92,.14);border:1px solid var(--warn);border-radius:7px;padding:7px 9px;color:var(--fg)}
+#dictState.dictwarn b{color:#ffd99a}
+.tl-row.tall{min-height:36px}
+.tl-act{top:18px;height:15px}
+.tl-act span{font:600 10.5px/13px var(--f-body);color:#fff;text-shadow:0 1px 1px rgba(0,0,0,.6)}
+
+.tl-act{overflow:visible;height:16px}
+.tl-act span{position:absolute;left:0;top:0;height:16px;display:flex;align-items:center;padding:0 6px;border-radius:3px;white-space:nowrap;min-width:100%;box-sizing:border-box;background:inherit;border:inherit;margin:-1px 0 0 -1px;font:600 11px/1 var(--f-body);color:#fff;text-shadow:0 1px 1px rgba(0,0,0,.5);pointer-events:none}
+.tl-act.look span{background:rgba(70,130,185,.92)}.tl-act.pet span,.tl-act.reach span{background:rgba(120,95,190,.92)}
+.tl-act::after{z-index:2}
+
+#shortBtn.on{background:#c8873a;color:#111;border-color:#c8873a}
+.ph #shortBtn{margin-left:auto;margin-right:6px}
+
+/* duplicates removed from view: top-bar PNG/video (video stays under the monitor), shot frames (inside «Раскадровка») */
+#snap,#recVideo,#framesBtn{display:none!important}
+
+.envbox{border:1px solid rgba(200,135,58,.45);border-radius:8px;padding:8px 10px;margin:8px 0}
+.envbox h4{margin:0 0 6px;font-size:13px;color:#c8873a}
+
+.envbox summary{cursor:pointer;font-weight:600;color:#c8873a;margin-bottom:4px}
+
+.lpane[data-lpane="blocks"] .envbox{flex:none;margin:0;display:flex;flex-direction:column;gap:5px;background:var(--panel2)}
+.lpane[data-lpane="blocks"] .envbox input{padding:4px 6px;font-size:12px}
+.lpane[data-lpane="blocks"] .envbox .f span{font-size:10.5px}
+
+.lensbox{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid rgba(200,135,58,.4);border-radius:7px;margin-bottom:4px}
+
+.tl .ln[data-li]{cursor:grab;z-index:2}
+.tl .ln[data-li]:active{cursor:grabbing}
+.objpick{margin-bottom:8px}
+
+.exportbox{display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;padding:2px 6px;border:1px solid rgba(200,135,58,.45);border-radius:7px}
+.exportbox label{display:inline-flex;gap:4px;align-items:center}
+</style>
+<link rel="stylesheet" href="genstudio.css">
+
+<div class="app">
+<header class="bar">
+  <div class="brand"><b>Превиз Omni</b><span class="hint">сценарий · мизансцена · промт</span></div>
+  <p id="applyMsg" class="mono hint msg" aria-live="polite"></p>
+  <div class="barbtns">
+    <span id="dirty" class="hint" hidden>● сцена не сохранена</span>
+    <span id="cmState" class="hint cmstate">○ Claude — через копирование</span>
+    <button id="undoBtn" title="Отменить (Ctrl+Z)" disabled>↶ Отменить</button>
+    <button id="redoBtn" title="Вернуть (Ctrl+Shift+Z)" disabled>↷</button>
+    <button id="saveClip" class="primary" hidden>Сохранить сцену</button>
+    <button id="assetsBtn" aria-expanded="false">Ассеты · <span id="assetCount">—</span></button>
+    <button id="snap">Кадр PNG</button>
+    <button id="recVideo" title="Только видео превиза с подписями (@… превиз.mp4) — в папку блока">🎞 Видео с подписями</button>
+    <button id="reset" class="danger">Сброс</button>
+  </div>
+  <p id="clipBanner" class="warn banner" hidden></p>
+  <div id="chatMsg" class="chatmsg banner" hidden>
+    <div class="ph"><b>Сообщение для чата</b><span class="btnrow"><button id="chatMsgCopy" class="small">Копировать</button><button id="chatMsgClose" class="small">Скрыть</button></span></div>
+    <textarea id="chatMsgText" rows="3" readonly aria-label="Сообщение для чата"></textarea>
+    <p class="hint" id="chatMsgHint"></p>
+  </div>
+  <div id="assetsBox" class="drawer" hidden><div class="ph"><h3>Ассеты для Flow</h3><button id="assetsClose" class="small">Закрыть</button></div><div id="assets"></div></div>
+</header>
+
+<div class="work">
+  <aside class="script pane">
+    <nav class="ltabs" aria-label="Сценарий"><button data-ltab="blocks">Блоки</button><button data-ltab="edit" class="on">Редактор блока</button></nav>
+    <div class="lpane" data-lpane="blocks" hidden>
+      <div class="ph"><h2 id="projTitle">Сценарий</h2><button id="newClip" class="small" hidden>+ Блок</button></div>
+      <div class="clips" id="clips" aria-label="Блоки сценария"><p class="empty">Загружаю блоки…</p></div>
+      <details class="envbox" open><summary>Обстановка · <span id="envBlk"></span></summary>
+        <label class="f"><span>Где: улица/помещение, место</span><input id="om_env_place" data-o="envPlace" type="text" placeholder="exterior, open steppe by a dirt road"></label>
+        <label class="f"><span>Время суток и свет</span><input id="om_env_time" data-o="envTime" type="text" placeholder="early morning, low sun"></label>
+        <label class="f"><span>Сезон, погода, земля</span><input id="om_env_weather" data-o="envWeather" type="text" placeholder="late autumn, cold and calm, frozen brown earth with hoarfrost, no snow"></label>
+        <label class="f"><span>Небо и облака</span><input id="om_env_sky" data-o="envSky" type="text" placeholder="pale sky with large puffy white cumulus clouds drifting slowly"></label>
+        <label class="f"><span>Воздух и мелочи (ветер, пар, пыль)</span><input id="om_env_air" data-o="envAir" type="text" placeholder="light breeze moves the dry grass, breath vapour in the cold air"></label>
+        <p class="hint">Общее для всех планов выбранного блока (англ.). Идёт в промт одним абзацем перед планами. Двойной щелчок по блоку — открыть его в редакторе.</p></details>
+    </div>
+    <div class="lpane" data-lpane="edit">
+    <div class="pickrow"><button id="blkPrev" class="small" title="Предыдущий блок">◀</button><select id="blkPick" aria-label="Выбранный блок"></select><button id="blkNext" class="small" title="Следующий блок">▶</button></div>
+    <div class="editor" id="blockEditor" hidden>
+      <label class="f"><span>Название блока</span><input id="blockTitle" type="text"></label>
+      <label class="f grow"><span>Текст блока (сохраняется сам)</span><textarea id="blockText" aria-label="Текст блока сценария"></textarea></label>
+      <div class="btnrow edbtns">
+        <button id="dictBtn" class="small" title="Надиктовать текст в блок с микрофона">🎤 Диктовать</button>
+        <button id="polishBtn" class="small" title="Claude поправит текст блока по сценарным нормам прямо здесь (сцену не трогает)">✍ На правку</button>
+        <button id="previzBtn" class="small primary" title="Claude соберёт по тексту блока сцену: объекты, движение ключами, камеры по планам, ассеты">🎬 В превиз</button>
+        <button id="revertText" class="small" hidden title="Вернуть текст, который был до правки Claude">↶ Мой вариант</button>
+      </div>
+      <div id="claudeNote" class="cnote" hidden><div class="ph"><b>💬 Ответ Claude</b><span class="hint mono" id="claudeNoteAt"></span><button id="claudeNoteClose" class="small" title="Прочитано — скрыть">✕</button></div><p id="claudeNoteText"></p></div>
+      <p class="hint" id="dictState" hidden></p>
+      <p class="hint" id="blockState"></p>
+      <p class="hint">Набросайте текст блока словами или голосом. Сцена и текст сохраняются сами; «Снять» (справа) ставит шоты блока в очередь GenStudio.</p>
+    </div>
+    </div>
+  </aside>
+
+  <section class="views">
+    <div class="vp camvp">
+      <div class="vphead">
+        <nav class="montabs" aria-label="Монитор"><button data-mon="cam" class="on">Камера</button><button data-mon="plan">План</button></nav>
+        <b id="camTitle">Камера</b><span class="mono hint" id="camMeta"></span>
+        <span class="montools" data-for="plan" hidden><button id="fit" class="small">Вписать всё</button><span class="hint">объекты и солнце тянутся мышью</span></span>
+      </div>
+      <div class="navstrip" id="navStrip"></div>
+      <div class="monitor">
+        <div id="view" class="view" data-mon="cam"><div id="thirds"></div><div class="crop t"></div><div class="crop b"><span>рамка 21:9</span></div><div id="labels"></div><div id="hud"></div><button id="navHelpBtn" class="navhelpbtn" title="Управление камерой мышью">🖱 ?</button><div id="navHelp" class="navhelp" hidden></div></div>
+        <div class="planbox" data-mon="plan" hidden><div class="canvaswrap"><canvas id="top" aria-label="План сцены сверху"></canvas></div></div>
+      </div>
+      <div class="transport">
+        <button id="play" class="primary playbtn" title="Play / пауза (пробел)" aria-label="Play">▶</button>
+        <input id="time" type="range" min="0" max="10" step="0.02" value="0" aria-label="Время" hidden>
+        <span class="t" id="tlabel" hidden></span>
+        <button id="layoutBtn" class="small" title="Раскадровка-схема для Omni: первый кадр каждого шота из 3D с подписями и стрелками движения — давать в Ingredients">🗺 Схема</button>
+        
+        <span class="exportbox"><button id="exportBlock" class="small primary" title="Экспорт на рендер: папка блока — видео превиза, план сверху, схема, кадры шотов, короткий и полный промты. Имена файлов = имена ассетов в промтах">📤 Экспорт блока</button><button id="exportAll" class="small" title="То же для всех блоков проекта — каждый в своей папке">📤 Все блоки</button><label class="hint" title="Писать видео превиза в экспорт (по 10 с на блок)"><input type="checkbox" id="exportVideo" checked> с видео</label><button id="workDirBtn" class="small" title="Рабочая папка проекта на диске, куда выгружать блоки">📁</button><span id="workDirName" class="hint mono"></span></span>
+        <button id="planBtn" class="small" title="Только план сверху (@… план.png) — в папку блока">🧭 Только план</button>
+        <button id="framesBtn" class="small" title="Первый кадр каждого шота без подписей (PNG, 1280×720) + промты — для Nano Banana Pro и Omni Frames">🖼 Кадры шотов</button>
+        <button id="recVideo2" class="small" title="Только видео превиза с подписями (@… превиз.mp4) — в папку блока">🎞 Только видео</button>
+        <label class="tcbox" title="Тайм-код: секунды:кадры. Можно вписать 3:12, 3.5 или 84f и нажать Enter"><input id="tc" class="tc" type="text" inputmode="decimal" value="00:00" aria-label="Тайм-код"><span id="tcTotal" class="tctotal"></span></label>
+        <select id="fps" aria-label="Кадров в секунду" title="Кадров в секунду (только для удобства, в промт не идёт)"><option value="24">24 к/с</option><option value="30">30 к/с</option></select>
+        <select id="speed" aria-label="Скорость"><option value="1">1×</option><option value="0.5">0.5×</option><option value="0.25">0.25×</option></select>
+        <label><input type="checkbox" id="montage"> Монтаж по шотам</label>
+        <span class="keyctl">
+          <label class="autokey" title="Когда включено, любое движение камеры на текущей секунде ставит ключ"><input type="checkbox" id="autoKey"> ● Автоключ камеры</label>
+          <button id="keyPrev" class="small" title="Предыдущий ключ камеры">◀</button>
+          <button id="keyAdd" class="small" title="Поставить ключ камеры на текущей секунде">◆ Ключ</button>
+          <button id="keyNext" class="small" title="Следующий ключ камеры">▶</button>
+          <button id="keyDel" class="small" title="Удалить ключ камеры на текущей секунде">✕</button>
+          <button id="keyClear" class="small danger" title="Удалить все ключи этой камеры">Сбросить ключи</button>
+        </span>
+      </div>
+      <div class="lanes" id="lanes" aria-label="Шкала шотов, ключей и реплик"></div>
+    </div>
+    <div class="vp sunq">
+      <span class="sunlbl">☀ Солнце</span>
+      <div class="sunrow"><span>Азимут</span><input id="sunAzR" type="range" min="0" max="359" step="1" aria-label="Азимут солнца"><input id="sunAz" type="number" step="1" aria-label="Азимут, градусы"><span>°</span></div>
+      <div class="sunrow"><span>Высота</span><input id="sunElR" type="range" min="0" max="90" step="1" aria-label="Высота солнца"><input id="sunEl" type="number" step="1" min="0" max="90" aria-label="Высота, градусы"><span>°</span></div>
+    </div>
+    <div class="readout" id="readout"></div>
+  </section>
+
+  <aside class="side">
+    <nav class="tabs" role="tablist">
+      <button data-tab="cam" class="on">Камера</button>
+      <button data-tab="obj">Объект</button>
+      <button data-tab="lines">Реплики</button>
+      <button data-tab="prompt">Промт</button>
+      <button data-tab="omni">Omni</button>
+      <button data-tab="scene">Сцена</button>
+      <button data-tab="shots">Снять</button>
+    </nav>
+
+    <div class="tab" data-tab="cam"><div class="rig" id="camctl"></div></div>
+
+    <div class="tab" data-tab="obj" hidden>
+      <div class="sec">
+        <h3>Добавить</h3>
+        <div class="btnrow"><button id="addPerson">Персонаж</button><button id="addBox">Объект</button><button id="addCam">Камера</button></div>
+      </div>
+      <div class="sec" id="insp"></div>
+    </div>
+
+    <div class="tab" data-tab="lines" hidden>
+      <div class="sec">
+        <h3>Реплики · голос</h3>
+        <div id="linesList"></div>
+        <button id="addLine">Реплика на текущей секунде</button>
+        <p class="hint">Голос берётся из персонажа во Flow (режим Ingredients). Реплика не должна пересекать склейку; на таймлайне — зелёные полосы.</p>
+      </div>
+    </div>
+
+    <div class="tab" data-tab="prompt" hidden>
+      <div class="sec promptbox">
+        <div class="ph"><h3>Промт для агента Flow · видео превиза с подписями + план</h3><button id="copyAnnot">Копировать</button></div>
+        <textarea id="annotPrompt" readonly rows="26" aria-label="Промт Omni Edit по видео с подписями"></textarea>
+        <p class="hint">Экспорт блока с видео → загрузить всю папку блока во Flow → вставить этот промт в чат агента. Агент сам прикрепит видео @… превиз, персонажей и план и до генерации напишет список прикреплённого.</p>
+      </div>
+      <div class="sec promptbox">
+        <div class="ph"><h3>Агенту Flow · сцена данными (JSON) — агент пишет промт сам</h3><button id="copyAgentJson">Копировать</button></div>
+        <textarea id="agentJson" readonly rows="12" aria-label="Сообщение агенту со сценой JSON"></textarea>
+        <p class="hint">Эксперимент: вся геометрия блока числами (центр, X/Y/Z, камеры, кто где в кадре, дорога, руки, реплики). Агент прикрепляет файлы, пишет свой промт и показывает его до генерации.</p>
+      </div>
+      <details class="sec"><summary>Запасной путь: опорные кадры через ChatGPT → Omni Frames</summary>
+      <div class="sec promptbox">
+        <div class="ph"><h3>ChatGPT · 1. Персонажи и предметы</h3><button id="copyGptChars">Копировать</button></div>
+        <textarea id="gptChars" readonly rows="10" aria-label="ChatGPT персонажи"></textarea>
+        <p class="hint">По одному сообщению на ассет. Картинку сохраните под именем из заголовка, например «@Abai.png».</p>
+      </div>
+      <div class="sec promptbox">
+        <div class="ph"><h3>ChatGPT · 2. Опорные кадры всех шотов</h3><button id="copyGptFrames">Копировать</button></div>
+        <textarea id="gptFrames" readonly rows="12" aria-label="ChatGPT опорные кадры"></textarea>
+        <p class="hint">Приложите кадры превиза «шот N», план и листы персонажей, вставьте это сообщение. ChatGPT делает шот 1, дальше пишите «next». Сохраняйте как «… кадр N.png» — это первый кадр для Omni Frames.</p>
+      </div>
+      <div class="sec promptbox">
+        <div class="ph"><h3>По шотам · Nano Banana Pro → Omni Frames</h3><button id="copyFramesPrompt">Копировать</button></div>
+        <textarea id="framesPrompt" readonly rows="14" aria-label="Промты по шотам"></textarea>
+        <p class="hint">«📦 Раскадровка» сохраняет первый кадр каждого шота вместе с планом, схемой и промтами. Для каждого шота: Nano Banana Pro (кадр + референсы) → утвердить картинку → Omni Flash, Frames: стартовый кадр = картинка → обрезать до длины шота → собрать в Scenebuilder.</p>
+      </div>
+      </details>
+      <div hidden>
+      <div class="sec promptbox">
+        <div class="ph"><h3>Промт Omni · весь клип</h3><button id="copyPrompt">Копировать</button></div>
+        <div id="omniWarn"></div>
+        <textarea id="prompt" readonly rows="24" aria-label="Промт Omni"></textarea>
+        <p class="hint">Вставлять в основное поле Flow: Video → Omni Flash → Ingredients. Проверьте, что теги персонажей стали плашками.</p>
+      </div>
+      <div class="sec promptbox">
+        <div class="ph"><h3>Промт для Omni Edit · видео превиза (старый, без подписей)</h3><button id="shortBtn" title="Короткий промт: без описаний персонажей — их подтянет ассистент Flow">Короткий промт</button><button id="copyEditPrompt">Копировать</button></div>
+        <textarea id="editPrompt" readonly rows="14" aria-label="Промт для Omni Edit"></textarea>
+        <p class="hint">Порядок: «🎞 Видео превиза» → во Flow: Video → Omni Flash → Edit, загрузить видео, подключить @персонажей в Ingredients (если Edit позволит) → вставить этот промт. Это эксперимент: проверяем, держит ли Omni движение камеры и позы.</p>
+      </div>
+      </div>
+    </div>
+
+    <div class="tab" data-tab="omni" hidden>
+      <div class="sec">
+        <h3>Omni · персонаж, мир, звук</h3>
+        <label class="f"><span>Тег главного персонажа во Flow</span><input id="om_char" data-o="char" type="text"></label>
+        <label class="f"><span>Якоря внешности (англ.)</span><textarea id="om_anchors" data-o="anchors" rows="5"></textarea></label>
+        <label class="f"><span>Мир и место (англ.)</span><textarea id="om_setting" data-o="setting" rows="5"></textarea></label>
+        <label class="f"><span>Звук: что слышно в кадре (англ.)</span><textarea id="om_audio" data-o="audio" rows="3"></textarea></label>
+        <label class="f"><span>Дополнительные запреты (англ.)</span><input id="om_extra" data-o="extra" type="text"></label>
+        <label class="chk"><input type="checkbox" id="om_layout" data-o="layoutRef"> Даю в Ingredients схему раскладки «layout» (кнопка «🗺 Схема»)</label>
+        <label class="chk"><input type="checkbox" id="om_plan" data-o="planRef"> Даю в Ingredients план сверху «plan» (кнопка «🧭 План сверху»)</label>
+        <label class="chk"><input type="checkbox" id="om_short" data-o="short"> Короткий промт: описания персонажей не вставлять — их подтянет ассистент Flow из «Информации о персонаже»</label>
+        <label class="chk"><input type="checkbox" id="om_crop" data-o="crop"> Держать действие в полосе 21:9</label>
+      </div>
+    </div>
+
+    <div class="tab" data-tab="shots" hidden><div id="gsShots" class="gs-shots"></div></div>
+
+    <div class="tab" data-tab="scene" hidden>
+      <div class="sec">
+        <h3>Центр композиции · (0; 0; 0)</h3>
+        <label class="f"><span>Точка объекта на начало блока</span><select id="cenObj"></select></label>
+        <div class="row2">
+          <label class="f"><span>Сдвиг X, м (восток +)</span><input id="cenDX" type="number" step="0.1" value="0"></label>
+          <label class="f"><span>Сдвиг Z, м (север +)</span><input id="cenDZ" type="number" step="0.1" value="0"></label>
+        </div>
+        <p class="hint">Все координаты плана, подписей и промта считаются от этой точки: X — восток +, Y — высота над землёй, Z — север +. Точка не двигается, даже если объект потом уйдёт. В 3D она видна красным крестом на земле (в видео для модели крест не попадает).</p>
+      </div>
+      <div class="sec">
+        <h3>Линия действия (180°)</h3>
+        <div class="row2">
+          <label class="f"><span>Персонаж A</span><select id="lineA"></select></label>
+          <label class="f"><span>Персонаж B</span><select id="lineB"></select></label>
+        </div>
+      </div>
+      <div class="sec shots"><h3>Шоты и линия 180°</h3><table id="shots"></table></div>
+      <div class="sec">
+        <h3>Ракурс к объекту</h3>
+        <dl class="legend">
+          <dt>0°</dt><dd>фронтально</dd>
+          <dt>30–60°</dt><dd>три четверти</dd>
+          <dt>90°</dt><dd>профиль</dd>
+          <dt>120–155°</dt><dd>через плечо, со спины</dd>
+          <dt>180°</dt><dd>строго сзади</dd>
+        </dl>
+      </div>
+      <div class="sec">
+        <details>
+          <summary>Карта сцены</summary>
+          <pre class="map" id="mapText"></pre>
+          <div class="btnrow" style="margin-top:6px"><button id="copyMap">Копировать карту</button></div>
+        </details>
+      </div>
+      <div class="sec">
+        <details>
+          <summary>JSON сцены</summary>
+          <textarea id="json" rows="7" aria-label="JSON сцены"></textarea>
+          <div class="btnrow" style="margin-top:6px"><button id="copyJson">Копировать</button><button id="loadJson">Загрузить из поля</button></div>
+          <p class="hint" id="jsonMsg"></p>
+        </details>
+      </div>
+      <p class="hint">Тяните объект или камеру — перемещение; кружок на конце стрелки — поворот. Колесо — масштаб плана. Стрелки двигают на 10 см, Q/E поворачивают на 5°, пробел — играть.</p>
+    </div>
+  </aside>
+</div>
+</div>
+
+<div id="modal" hidden>
+  <div class="box">
+    <div class="ph"><h3>Кадр с текущей камеры · 16:9</h3><div class="btnrow"><button id="copyImg">Копировать картинку</button><button id="closeModal">Закрыть</button></div></div>
+    <img id="snapImg" alt="Кадр превиза с выбранной камеры">
+    <p class="hint">Чтобы сохранить файл, щёлкните по картинке правой кнопкой и выберите «Сохранить изображение». Кадр можно подать в генерацию как стартовый кадр или реф композиции.</p>
+  </div>
+</div>
+
+<script type="module" src="boot.js"></script>
+
+
+
+</body></html>

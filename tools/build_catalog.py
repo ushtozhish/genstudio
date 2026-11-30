@@ -710,6 +710,26 @@ for _m in models:
     if _m.get("kind") in ("image", "video"):
         _m["prompt_style"] = dict(PROMPT_STYLE.get(_m["id"], {"family": "video" if _m["kind"] == "video" else "photo_nl",
                                                               "max_words": 120 if _m["kind"] == "video" else 200}))
+# Метки референсов в промпте («@image1», «@image2» — по слотам режима) → как их понимает модель (по режимам).
+# Строка с {n} — номер примера; список — фраза для каждого слота по порядку; "" — метка убирается.
+# FLUX.2 dev/klein: «image 1», «image 2» (docs.bfl.ai, Multi-reference editing: «the woman in image 2»).
+# Krea 2 Style Reference LoRA: стиль берётся из картинки, промпт описывает только содержание — метка убирается.
+# Кадр → видео / первый+последний кадр: «the first frame» / «the last frame»; карты управления — «the reference image».
+# Модели и режимы без входных картинок — метки убираются.
+REF_TAG = {
+    "flux2_dev": {"ref": "image {n}"}, "flux2_klein_4b": {"ref": "image {n}"}, "flux2_klein_9b": {"ref": "image {n}"},
+    "krea2_turbo": {"ref": ""},
+    "wan22_ti2v_5b": {"i2v": ["the first frame"], "flf": ["the first frame", "the last frame"],
+                      "depth": ["the reference image", "the reference image"]},
+    "wan22_14b": {"i2v": ["the first frame"], "flf": ["the first frame", "the last frame"]},
+    "ltx23": {"i2v": ["the first frame"], "control": ["the reference image", "the first frame"]},
+    "ltx25": {"i2v": ["the first frame"]}, "hunyuan15": {"i2v": ["the first frame"]},
+    "minimax_h3": {"i2v": ["the first frame"]},
+    "z_image_turbo": {"control": ["the reference image"]}, "qwen_image": {"control": ["the reference image"]},
+}
+for _m in models:
+    if _m["id"] in REF_TAG:
+        _m["ref_tag"] = REF_TAG[_m["id"]]
 for _m in models:
     _lang, _note = PROMPT_LANG.get(_m["id"], ("multi", "Понимает русский, но на английском результат обычно точнее."))
     _m["prompt_lang"] = _lang

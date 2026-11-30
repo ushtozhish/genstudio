@@ -1,0 +1,40 @@
+{
+ "project/meta": {
+  "title": "Абай",
+  "activeClip": "clip2",
+  "activeStamp": "2026-10-24T15:01:00Z",
+  "assets": [
+   {
+    "type": "character",
+    "tag": "@Abai",
+    "status": "готово",
+    "note": "",
+    "prompt": "a heavyset stocky build, a round full face, a tight black topknot, a short black goatee, a hip-length dark navy quilted jacket reaching mid-thigh (never a long robe), a red cloth belt, wide dark trousers wrapped at the calves, soft black cloth shoes, a straw hat on his back, a katana with a plain dark scabbard and red-wrapped hilt at his left hip, a copper teapot in a leather pouch at the back of his right hip. He is bareheaded and never wears a fur hat or sheepskin coat — those belong only to the merchants around him",
+    "clips": [
+     "all"
+    ]
+   },
+   {
+    "type": "prop",
+    "tag": "@Piala",
+    "status": "нужно",
+    "note": "",
+    "prompt": "a small white porcelain tea bowl",
+    "clips": [
+     "clip2"
+    ]
+   }
+  ]
+ },
+ "clips/clip2": {
+  "from": "claude",
+  "order": 2,
+  "prompt": "",
+  "scene": "{\"sun\": {\"az\": 270, \"el\": 6}, \"objects\": [{\"id\": \"abai\", \"tag\": \"@Abai\", \"label\": \"Абай\", \"kind\": \"person\", \"x\": 0, \"y\": 0, \"az\": 0, \"w\": 0.62, \"d\": 0.42, \"h\": 1.78, \"color\": \"#24304a\", \"keys\": [{\"t\": 0, \"x\": 0, \"y\": 0, \"az\": 0, \"lean\": 0, \"hf\": 1, \"dz\": 0}, {\"t\": 2.5, \"x\": 0, \"y\": 0, \"az\": 0, \"lean\": 0, \"hf\": 1, \"dz\": 0}, {\"t\": 4.0, \"x\": 0, \"y\": 0, \"az\": 0, \"lean\": 8, \"hf\": 0.62, \"dz\": 0}, {\"t\": 6.5, \"x\": 0, \"y\": 0, \"az\": 0, \"lean\": 8, \"hf\": 0.62, \"dz\": 0}, {\"t\": 7.4, \"x\": 0, \"y\": 0, \"az\": 0, \"lean\": 0, \"hf\": 1, \"dz\": 0}]}, {\"id\": \"piala\", \"tag\": \"@Piala\", \"label\": \"Пиала\", \"kind\": \"cyl\", \"x\": 0, \"y\": 0.62, \"az\": 0, \"w\": 0.1, \"d\": 0.1, \"h\": 0.05, \"dz\": 1.4, \"color\": \"#efe8da\", \"keys\": [{\"t\": 2.5, \"x\": 0, \"y\": 0.62, \"az\": 0, \"lean\": 0, \"hf\": 1, \"dz\": 1.4}, {\"t\": 4.0, \"x\": 0.02, \"y\": 0.45, \"az\": 0, \"lean\": 0, \"hf\": 1, \"dz\": 0.5}, {\"t\": 5.5, \"x\": 0.02, \"y\": 0.45, \"az\": 0, \"lean\": 0, \"hf\": 1, \"dz\": 0}]}, {\"id\": \"hills\", \"tag\": \"distant hills\", \"label\": \"Холмы\", \"kind\": \"box\", \"x\": 0, \"y\": 60, \"az\": 180, \"w\": 80, \"d\": 4, \"h\": 6, \"color\": \"#7a6a50\"}], \"cams\": [{\"id\": \"c1\", \"name\": \"Шот 1 · общий, пиала на ладони\", \"x\": -3.2, \"y\": 6.2, \"z\": 1.5, \"mode\": \"target\", \"target\": \"abai\", \"thAuto\": true, \"th\": 1.5, \"yaw\": 0, \"pitch\": 0, \"f\": 28, \"roll\": 0, \"move\": \"static\", \"amt\": 0, \"t0\": 0, \"dur\": 2.5, \"act\": \"@Abai stands alone in the steppe, his right arm extended forward at shoulder height, the full @Piala resting on his open right palm. He holds completely still; only the steam from the tea moves in the wind.\", \"fin\": \"\"}, {\"id\": \"c2\", \"name\": \"Шот 2 · сбоку, ставит пиалу\", \"x\": -3.4, \"y\": 0.4, \"z\": 1.2, \"mode\": \"target\", \"target\": \"abai\", \"thAuto\": false, \"th\": 0.9, \"yaw\": 0, \"pitch\": 0, \"f\": 35, \"roll\": 0, \"move\": \"static\", \"amt\": 0, \"t0\": 2.5, \"dur\": 4.0, \"act\": \"He treats the tea with respect. 2.5-4s: holding @Piala in both hands, he lowers himself onto one knee with a straight back. 4-5.5s: he sets @Piala down until its base rests flat on the frozen ground.\", \"fin\": \"@Piala stands on the ground, the same small size as in his hands, his hands rest lightly on either side of it, he stays kneeling and motionless\"}, {\"id\": \"c3\", \"name\": \"Шот 3 · крупно, рука на рукояти\", \"x\": -0.9, \"y\": 0.9, \"z\": 1.0, \"mode\": \"target\", \"target\": \"abai\", \"thAuto\": false, \"th\": 0.95, \"yaw\": 0, \"pitch\": 0, \"f\": 50, \"roll\": 0, \"move\": \"static\", \"amt\": 0, \"t0\": 6.5, \"dur\": 1.8, \"act\": \"Close on his left hip as he stands up: his left hand grips the dark scabbard, his thumb pushes the round guard forward, his right hand pulls the red-wrapped hilt, revealing only the first few centimeters of the steel blade. The katana stays one single rigid sword.\", \"fin\": \"\"}, {\"id\": \"c4\", \"name\": \"Шот 4 · средний, меч в руках\", \"x\": -2.2, \"y\": 3.2, \"z\": 1.5, \"mode\": \"target\", \"target\": \"abai\", \"thAuto\": true, \"th\": 1.5, \"yaw\": 0, \"pitch\": 0, \"f\": 35, \"roll\": 0, \"move\": \"static\", \"amt\": 0, \"t0\": 8.3, \"dur\": 1.7, \"act\": \"The small @Piala stands on the ground in the foreground in front of his feet. He stands still holding the fully drawn katana with both hands on the hilt in front of his body, the blade pointing forward and up, perfectly straight and rigid. The empty dark scabbard remains at his left hip. There is only one sword.\", \"fin\": \"\"}], \"omni\": {\"char\": \"@Abai\", \"anchors\": \"a heavyset stocky build, a round full face, a tight black topknot, a short black goatee, a hip-length dark navy quilted jacket reaching mid-thigh (never a long robe), a red cloth belt, wide dark trousers wrapped at the calves, soft black cloth shoes, a straw hat on his back, a katana with a plain dark scabbard and red-wrapped hilt at his left hip, a copper teapot in a leather pouch at the back of his right hip. He is bareheaded and never wears a fur hat or sheepskin coat — those belong only to the merchants around him\", \"setting\": \"Vast open Kazakh steppe at sunset, late autumn. Dry grass lightly dusted with hoarfrost; no snow. Distant gentle hills on the horizon. Natural, realistic color, warm sunset palette with deep cool shadows, subtle film grain.\", \"audio\": \"wind rustling dry grass, his slow calm breathing, the rustle of his quilted jacket as he kneels, the soft muffled touch of the bowl on the frozen ground, the metallic slide of the blade leaving the scabbard\", \"extra\": \"No snow.\", \"crop\": true}, \"lines\": [], \"line\": {\"a\": \"\", \"b\": \"\"}, \"sel\": {\"type\": \"cam\", \"id\": \"c1\"}, \"active\": \"c1\", \"T\": 1, \"montage\": true}",
+  "summary": "Пиала на ладони, ставит на землю, обнажает катану · 10 с, 4 шота",
+  "text": "Закат, поздняя осень, открытая степь. Сухая трава в инее, далёкие холмы.\n\nАбай стоит один, вытянув правую руку: на ладони полная пиала, над ней пар. Он неподвижен.\n\nС уважением, как драгоценность, он берёт пиалу двумя руками, опускается на одно колено и ставит её на мёрзлую землю.\n\nКрупно: левая рука держит ножны, большой палец сдвигает цубу, правая тянет рукоять — показываются первые сантиметры клинка.\n\nАбай стоит с обнажённой катаной в двух руках, пиала у его ног.",
+  "textAt": "2026-10-24T15:01:00Z",
+  "title": "Степь: пиала и катана",
+  "updatedAt": "2026-10-24T14:40:10Z"
+ }
+}

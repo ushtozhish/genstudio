@@ -225,6 +225,7 @@ function switchTab(name) {
   if (name === "models") refreshCatalog();
   if (name === "settings") renderSettings();
   if (name === "create") loadInstalled();
+  if (name === "scene") { const f = $("#sceneFrame"); if (f && !f.src) f.src = "previz/index.html"; }
 }
 $$(".tab").forEach((t) => (t.onclick = () => switchTab(t.dataset.tab)));
 document.addEventListener("click", (e) => {
@@ -567,7 +568,7 @@ function renderDrops(mode) {
       const url = "/api/input/" + encodeURIComponent(tok);
       d.append(meta.kind === "video" ? h("video", { src: url + "#t=0.1", muted: true, preload: "metadata" }) : h("img", { src: url, alt: "" }));
       d.append(h("div", { class: "cap" }, h("span", {}, inp.title + ": " + (meta.name || "")),
-        h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); inp.alts.forEach((a) => delete F.files[a]); renderDrops(mode); saveUi(); } }, "Убрать")));
+        h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); const n = (tagSlots(mode).find((x) => x.roles.includes(inp.alts[0])) || {}).n; inp.alts.forEach((a) => delete F.files[a]); renderDrops(mode); saveUi(); if (n && !mode.reference) tagRenumber({ [n]: null }); tagSyncPrompt(); } }, "Убрать")));
     } else {
       d.append(h("div", { class: "dl" }, inp.title), h("div", { class: "dh" }, (inp.hint || "") + " — перетащите сюда или нажмите"));
     }
@@ -712,13 +713,14 @@ function outputTargets(o) {
   const ref = mode.reference;
   if (ref && ref.kind === "images" && o.kind !== "video") {
     const filled = ref.roles.filter((r) => F.files[r]);
-    if (filled.length < ref.max) list.push({ label: filled.length ? `Пример ${filled.length + 1} (добавить)` : "Пример", run: async () => { const r = await outputToken(o); F.files[ref.roles.find((x) => !F.files[x])] = r.token; } });
+    if (filled.length < ref.max) list.push({ label: filled.length ? `Пример ${filled.length + 1} (добавить)` : "Пример", run: async () => { const r = await outputToken(o); const role = ref.roles.find((x) => !F.files[x]); F.files[role] = r.token; return role; } });
     filled.forEach((role, i) => list.push({ label: `Пример ${i + 1} (заменить)`, run: async () => { const r = await outputToken(o); F.files[role] = r.token; } }));
   } else if (ref && !(ref.accept === "image" && o.kind === "video")) {
     list.push({ label: (refSourceRole(mode) ? "Пример (заменить)" : "Пример"), run: async () => {
       const r = await outputToken(o); ref.roles.forEach((x) => delete F.files[x]);
       const want = r.kind === "video" ? "control_video" : "control_image";
-      F.files[ref.roles.includes(want) ? want : ref.roles[0]] = r.token; S.refMap = null;
+      const role = ref.roles.includes(want) ? want : ref.roles[0];
+      F.files[role] = r.token; S.refMap = null; return role;
     } });
   }
   return list;
@@ -735,8 +737,9 @@ async function outputToRef(o) {
   if (r === undefined) return;
   const t = [...list, ...extra][r];
   if (t.describe) { openDescribe({ path: o.path, name: o.name }); return; }
-  try { await t.run(); } catch (e) { return; }
+  let added; try { added = await t.run(); } catch (e) { return; }
   const mode = curMode(); renderDrops(mode); renderRef(mode); estimate(); saveUi(); updateGenButton();
+  if (added) tagOnAdd(added);
   switchTab("create");
   toast(`«${o.name}» → ${t.label.replace(/ \((заменить|добавить)\)$/, "")}`, "ok");
 }
@@ -808,7 +811,11 @@ function renderRef(mode) {
       const meta = F.filesMeta[tok] || {};
       const slot = h("div", { class: "drop has ref-item", title: "Перетащите сюда другую картинку, чтобы заменить" }, mediaThumb(tok),
         h("div", { class: "cap" }, h("span", {}, h("b", {}, `Пример ${i + 1}`), meta.name ? " · " + meta.name : ""),
-          h("button", { type: "button", class: "btn small", onclick: () => { delete F.files[ref.roles[i]]; const rest = filled.filter((_, j) => j !== i); ref.roles.forEach((r, k) => { if (rest[k]) F.files[r] = rest[k]; else delete F.files[r]; }); rerender(); } }, "Убрать")));
+          h("span", { class: "ref-btns" },
+            filled.length > 1 ? h("button", { type: "button", class: "btn small", title: "Раньше (метки в промпте перенумеруются)", disabled: i === 0 || undefined, onclick: () => refMove(i, i - 1) }, "←") : null,
+            filled.length > 1 ? h("button", { type: "button", class: "btn small", title: "Позже (метки в промпте перенумеруются)", disabled: i === filled.length - 1 || undefined, onclick: () => refMove(i, i + 1) }, "→") : null,
+            h("button", { type: "button", class: "btn small", onclick: () => { delete F.files[ref.roles[i]]; const rest = filled.filter((_, j) => j !== i); ref.roles.forEach((r, k) => { if (rest[k]) F.files[r] = rest[k]; else delete F.files[r]; }); rerender(); tagRenumber(tagMapRemove(i + 1, filled.length)); } }, "Убрать"))));
+      const refMove = (a, b) => { const arr = filled.slice(); [arr[a], arr[b]] = [arr[b], arr[a]]; ref.roles.forEach((r, k) => { if (arr[k]) F.files[r] = arr[k]; }); rerender(); tagRenumber({ [a + 1]: b + 1, [b + 1]: a + 1 }); };
       acceptDrops(slot, async (files) => {  // на заполненный слот — замена
         const f = files[0]; if (!f) return;
         if (f.type.startsWith("video/")) { toast("Сюда нужна картинка", "err"); return; }
@@ -824,6 +831,7 @@ function renderRef(mode) {
           if (files.length > free.length) toast(`Можно добавить ещё ${free.length} — остальные пропущены`, "err");
           for (let i = 0; i < Math.min(files.length, free.length); i++) { const r = await uploadFile(files[i]); F.files[free[i]] = r.token; }
           rerender();
+          for (let i = 0; i < Math.min(files.length, free.length); i++) tagOnAdd(free[i]);
         } }));
     }
     if (ref.max > 1) grid.append(h("div", { class: "muted small ref-note" }, "В промпте можно ссылаться на примеры по номеру: «человек с примера 1 в куртке с примера 2»."));
@@ -834,7 +842,7 @@ function renderRef(mode) {
       const meta = F.filesMeta[tok] || {};
       const slot = h("div", { class: "drop has ref-item", title: "Перетащите сюда другой файл, чтобы заменить" }, mediaThumb(tok),
         h("div", { class: "cap" }, h("span", {}, h("b", {}, choice === "none" ? "Карта" : "Пример"), meta.name ? " · " + meta.name : ""),
-          h("button", { type: "button", class: "btn small", onclick: () => { ref.roles.forEach((r) => delete F.files[r]); S.refMap = null; rerender(); } }, "Убрать")));
+          h("button", { type: "button", class: "btn small", onclick: () => { const n = (tagSlots(mode).find((x) => x.roles.includes(role)) || {}).n; ref.roles.forEach((r) => delete F.files[r]); S.refMap = null; rerender(); if (n) tagRenumber({ [n]: null }); } }, "Убрать")));
       acceptDrops(slot, async (files) => {
         const f = files[0]; if (!f) return;
         if (ref.accept === "image" && f.type.startsWith("video/")) { toast("Сюда нужна картинка", "err"); return; }
@@ -850,8 +858,9 @@ function renderRef(mode) {
           const r = await uploadFile(files[0]);
           ref.roles.forEach((x) => delete F.files[x]);
           const want = r.kind === "video" ? "control_video" : "control_image";
-          F.files[ref.roles.includes(want) ? want : ref.roles[0]] = r.token;
-          S.refMap = null; rerender();
+          const role2 = ref.roles.includes(want) ? want : ref.roles[0];
+          F.files[role2] = r.token;
+          S.refMap = null; rerender(); tagOnAdd(role2);
         } }));
     }
   }
@@ -902,6 +911,7 @@ function renderRef(mode) {
       S.refMap = { token: res.token, kind: choice, kind_out: res.kind, src: F.files[r0] };
     } catch (e) { /* toast уже показан */ } finally { S.refBusy = false; if (curMode() === mode) renderRef(mode); }
   };
+  if (typeof tagSyncPrompt === "function") tagSyncPrompt();
 }
 
 // ---------- опции режима ----------
@@ -1259,7 +1269,8 @@ function renderHistory() {
     if (o && it.exists) { makeOutputDraggable(th, o); th.title = "Перетащите в поле файла или примера — или в Проводник"; }
     const p = it.params || {};
     g.append(h("div", { class: "hcard", dataset: { id: it.id }, tabindex: "-1" }, th,
-      h("div", { class: "hmeta" }, h("div", { class: "pr", title: p.prompt || "" }, p.prompt || "(без промпта)"),
+      h("div", { class: "hmeta" }, p.scene_ref && p.scene_ref.label ? h("div", { class: "hscene" }, "Сцена · " + p.scene_ref.label) : null,
+        h("div", { class: "pr", title: p.prompt || "" }, (p.prompt_user != null ? p.prompt_user : p.prompt) || "(без промпта)"),
         h("div", {}, `${it.model_name || it.model_id} · ${p.width}×${p.height}` + (p.frames > 1 ? ` · ${p.frames} к.` : "") + ` · ${fmtDate(it.ts)}`),
         h("div", { class: "hp" }, `шаги ${p.steps ?? "—"} · CFG ${p.cfg ?? "—"} · seed ${p.seed ?? "—"}` + ((p.loras || []).length ? ` · LoRA ${p.loras.length}` : ""))),
       h("div", { class: "hact" },
@@ -1932,7 +1943,7 @@ async function boot() {
   loadHistory();
   const tab = (location.hash || "#create").slice(1);
   if (b.setup_needed || tab === "setup") { switchTab("create"); openWizard(); }
-  else switchTab(["create", "models", "settings"].includes(tab) ? tab : "create");
+  else switchTab(["create", "scene", "models", "settings"].includes(tab) ? tab : "create");
 }
 boot();
 
@@ -3379,7 +3390,12 @@ function camRenderCaption() {
   cap.append(h("span", { class: "cam-cap-t" }, "Камера: " + (d.caption || "только движение")),
     h("button", { type: "button", class: "btn small", onclick: () => { F.camera.enabled = false; camChanged(); if (CAM.built) camBuildControls(); } }, "Выкл"),
     h("button", { type: "button", class: "btn small", onclick: () => { CAM.peek = !CAM.peek; camRenderCaption(); } }, CAM.peek ? "Скрыть текст" : "Показать текст"));
-  if (CAM.peek) cap.append(h("div", { class: "cam-peek" }, h("div", { class: "muted small" }, "Будет добавлено к промпту при отправке:"), h("code", {}, d.clause || "—")));
+  if (CAM.peek) {
+    const fin = h("code", {}, "…");
+    cap.append(h("div", { class: "cam-peek" }, h("div", { class: "muted small" }, "Будет добавлено к промпту при отправке:"), h("code", {}, d.clause || "—"),
+      h("div", { class: "muted small" }, "Модель получит целиком (метки примеров заменены):"), fin));
+    fetchFinalPrompt().then((r) => { fin.textContent = r.prompt || "—"; }).catch(() => { fin.textContent = "—"; });
+  }
 }
 function camBuild() {
   if (CAM.built || !CAM.info) return;
@@ -3667,3 +3683,243 @@ async function renderVoiceSettings() {
     h("div", {}, "Состояние"), h("div", {}, (st.installed ? "модель скачана" : `скачается при первой записи (${st.size_mb} МБ)`) + (st.loaded ? " · загружена в память" : ""))));
   if (st.loaded) box.append(h("div", { class: "row gap wrap mt" }, h("button", { class: "btn small", onclick: async () => { await api("/api/voice/unload", {}); renderVoiceSettings(); } }, "Выгрузить сейчас")));
 }
+
+
+// ====================== метки примеров «@image1» в промпте ======================
+// Добавили картинку-пример — в промпт (у курсора или в конец) вставляется «@imageN» по номеру слота. Метки подсвечены
+// (подложка за прозрачным textarea — родные Ctrl+Z, IME, голос, перевод работают как раньше), удаляются целиком,
+// «@» открывает список примеров. При отправке сервер заменяет метки на формат модели (catalog ref_tag).
+const TAG_RE = /@image(\d{1,2})\b/gi;
+const TAGS = { sel: null, pick: null, tip: null };
+function tagSlots(mode) {
+  mode = mode || (typeof curMode === "function" ? curMode() : null);
+  if (!mode) return [];
+  const ref = mode.reference;
+  const list = ref && ref.kind === "images" ? ref.roles.map((r) => [r])
+    : modeInputs(mode).map((i) => i.alts);
+  return list.map((roles, i) => { const role = roles.find((r) => F.files[r]); return { n: i + 1, roles, role, token: role ? F.files[role] : null }; });
+}
+function tagRanges(text) { const out = []; let m; TAG_RE.lastIndex = 0; while ((m = TAG_RE.exec(text))) out.push([m.index, m.index + m[0].length, +m[1]]); return out; }
+function tagEsc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+// текст поля без прокрутки страницы и с историей Ctrl+Z
+function tagSetText(ta, text, caret) {
+  const y = window.scrollY, ctl = $("#controls"), cy = ctl ? ctl.scrollTop : 0;
+  ta.focus({ preventScroll: true }); ta.select();
+  let done = false;
+  try { done = document.execCommand("insertText", false, text); } catch (e) { done = false; }
+  if (!done || ta.value !== text) ta.value = text;
+  if (caret != null) ta.setSelectionRange(caret, caret);
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+  window.scrollTo(window.scrollX, y); if (ctl) ctl.scrollTop = cy;
+}
+function tagInsertAt(ta, text, sel) {
+  const y = window.scrollY, ctl = $("#controls"), cy = ctl ? ctl.scrollTop : 0;
+  ta.focus({ preventScroll: true });
+  const [s0, s1] = sel || [ta.value.length, ta.value.length];
+  ta.setSelectionRange(s0, s1);
+  const before = ta.value.slice(0, s0), after = ta.value.slice(s1);
+  let t = (before && !/\s$/.test(before) ? " " : "") + text;
+  if (after && !/^[\s.,;:!?)]/.test(after)) t += " ";
+  if (!document.execCommand("insertText", false, t)) {
+    ta.value = before + t + after; ta.setSelectionRange(s0 + t.length, s0 + t.length);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  TAGS.sel = [ta.selectionStart, ta.selectionEnd];
+  window.scrollTo(window.scrollX, y); if (ctl) ctl.scrollTop = cy;
+}
+// вызвать после того, как пример положили в слот роли role (загрузка, бросок, «В референс ▸»)
+function tagOnAdd(role) {
+  const mode = curMode(); if (!mode || !mode.reference) return;
+  const s = tagSlots(mode).find((x) => x.roles.includes(role)); if (!s) return;
+  const ta = $("#prompt");
+  if (tagRanges(ta.value).some((r) => r[2] === s.n)) return;      // метка уже есть
+  tagInsertAt(ta, "@image" + s.n, TAGS.sel);
+  toast(`В промпт добавлена метка @image${s.n} — так модель поймёт, о какой картинке речь`, "ok");
+}
+function tagRenumberText(text, map) {
+  const out = text.replace(TAG_RE, (m, n) => (+n in map ? (map[+n] == null ? "\u0000" : "@image" + map[+n]) : m));
+  return out.replace(/[ \t]*\(\s*\u0000\s*\)/g, "").replace(/(^|\n)[ \t]*\u0000[ \t]*(?:[,;][ \t]*)?/g, "$1").replace(/[ \t]*\u0000[ \t]*(?=[,.;:!?)]|$|\n)/g, "")
+    .replace(/(^|\n|\()[ \t]*\u0000[ \t]*/g, "$1").replace(/[ \t]*\u0000[ \t]*/g, " ");
+}
+// слоты поменялись (убрали/переставили примеры): map {старый номер: новый | null}
+async function tagRenumber(map) {
+  const ta = $("#prompt"), text = ta.value;
+  const gone = Object.entries(map).filter(([, v]) => v == null).map(([k]) => +k);
+  const goneCount = tagRanges(text).filter((r) => gone.includes(r[2])).length;
+  if (goneCount > 1 && !(await confirmDlg(`В промпте ${goneCount} упоминания убранного примера (${gone.map((n) => "@image" + n).join(", ")}). Убрать их из промпта? Остальные метки перенумеруются.`, "Убрать"))) {
+    const keep = { ...map }; gone.forEach((n) => delete keep[n]);
+    map = keep;
+  }
+  const next = tagRenumberText(text, map);
+  if (next !== text) { tagSetText(ta, next); F.prompt = next; saveUi(); }
+}
+function tagMapRemove(n, total) { const m = { [n]: null }; for (let k = n + 1; k <= total; k++) m[k] = k - 1; return m; }
+
+// --- подсветка: подложка за textarea
+function tagOverlay(ta) {
+  const wrap = h("div", { class: "tagwrap" });
+  ta.parentNode.insertBefore(wrap, ta);
+  const back = h("div", { class: "tag-back", "aria-hidden": "true" });
+  wrap.append(back, ta);
+  ta.classList.add("tag-ta");
+  const sync = () => {
+    const slots = tagSlots();
+    const text = ta.value;
+    let html = "", pos = 0;
+    for (const [a, b, n] of tagRanges(text)) {
+      const s = slots[n - 1];
+      html += tagEsc(text.slice(pos, a)) + `<mark class="${s && s.token ? "" : "miss"}" data-n="${n}">${tagEsc(text.slice(a, b))}</mark>`;
+      pos = b;
+    }
+    back.innerHTML = html + tagEsc(text.slice(pos)) + "\n";
+    back.style.height = ta.offsetHeight + "px";
+    back.scrollTop = ta.scrollTop;
+  };
+  ta._tagSync = sync;
+  ta.addEventListener("input", sync);
+  ta.addEventListener("scroll", () => { back.scrollTop = ta.scrollTop; });
+  new ResizeObserver(sync).observe(ta);
+  const remember = () => { TAGS.sel = [ta.selectionStart, ta.selectionEnd]; };
+  for (const ev of ["keyup", "click", "select", "blur", "input"]) ta.addEventListener(ev, remember);
+  // метка удаляется целиком
+  ta.addEventListener("keydown", (e) => {
+    if (TAGS.pick && tagPickKey(e)) return;
+    if ((e.key !== "Backspace" && e.key !== "Delete") || ta.selectionStart !== ta.selectionEnd) return;
+    const p = ta.selectionStart;
+    const r = tagRanges(ta.value).find(([a, b]) => (e.key === "Backspace" ? p > a && p <= b : p >= a && p < b));
+    if (r) ta.setSelectionRange(r[0], r[1]);   // дальше — обычное удаление выделения (с историей Ctrl+Z)
+  });
+  // наведение на метку — миниатюра примера
+  ta.addEventListener("mousemove", (e) => {
+    // подложка не ловит мышь (pointer-events: none) — ищем метку по координатам её прямоугольников
+    const mk = [...back.querySelectorAll("mark")].find((x) => [...x.getClientRects()].some((r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom));
+    tagTip(mk ? +mk.dataset.n : 0, e.clientX, e.clientY);
+  });
+  ta.addEventListener("mouseleave", () => tagTip(0));
+  // «@» — список примеров
+  ta.addEventListener("input", (e) => {
+    if (e.inputType === "insertText" && e.data === "@") tagPickOpen(ta, back);
+    else if (TAGS.pick) tagPickClose();
+  });
+  ta.addEventListener("blur", () => setTimeout(() => { if (TAGS.pick && !TAGS.pick.el.contains(document.activeElement)) tagPickClose(); }, 150));
+  sync();
+  return sync;
+}
+function tagTip(n, x, y) {
+  if (!TAGS.tip) { TAGS.tip = h("div", { class: "tag-tip hidden" }); document.body.append(TAGS.tip); }
+  const t = TAGS.tip;
+  const s = n ? tagSlots()[n - 1] : null;
+  if (!n) { t.classList.add("hidden"); t.dataset.n = ""; return; }
+  if (t.dataset.n !== String(n)) {
+    t.innerHTML = ""; t.dataset.n = String(n);
+    if (s && s.token) t.append(mediaThumb(s.token));
+    t.append(h("div", { class: "small" }, s && s.token ? `@image${n} · ${(F.filesMeta[s.token] || {}).name || ""}` : `@image${n} — такого примера сейчас нет`));
+  }
+  t.classList.remove("hidden");
+  t.style.left = Math.min(window.innerWidth - 190, x + 12) + "px"; t.style.top = (y + 16) + "px";
+}
+function tagCaretXY(ta, back, pos) {
+  const save = back.innerHTML;
+  back.innerHTML = tagEsc(ta.value.slice(0, pos)) + '<span class="tag-caret">|</span>';
+  const sp = back.querySelector(".tag-caret");
+  const r = { x: sp.offsetLeft, y: sp.offsetTop + sp.offsetHeight - back.scrollTop };
+  back.innerHTML = save;
+  return r;
+}
+function tagPickOpen(ta, back) {
+  tagPickClose();
+  const at = ta.selectionStart - 1;
+  const slots = tagSlots().filter((s) => s.token);
+  const el = h("div", { class: "tag-pick", role: "listbox" });
+  if (!slots.length) el.append(h("div", { class: "muted small tp-empty" }, "Примеров пока нет — добавьте картинку в «Пример»"));
+  slots.forEach((s, i) => el.append(h("button", { type: "button", class: "tp-item" + (i ? "" : " on"), role: "option",
+    onmousedown: (e) => { e.preventDefault(); tagPickChoose(s.n); } }, mediaThumb(s.token), h("span", {}, "@image" + s.n),
+    h("span", { class: "muted small" }, (F.filesMeta[s.token] || {}).name || ""))));
+  const xy = tagCaretXY(ta, back, ta.selectionStart);
+  el.style.left = Math.max(0, Math.min(xy.x, ta.clientWidth - 220)) + "px"; el.style.top = (xy.y + 4) + "px";
+  ta.parentNode.append(el);
+  TAGS.pick = { el, ta, at, slots, i: 0 };
+}
+function tagPickClose() { if (TAGS.pick) { TAGS.pick.el.remove(); TAGS.pick = null; } }
+function tagPickChoose(n) {
+  const { ta, at } = TAGS.pick; tagPickClose();
+  if (ta.value[at] !== "@") return;
+  ta.focus({ preventScroll: true }); ta.setSelectionRange(at, at + 1);
+  let t = "@image" + n; const after = ta.value.slice(at + 1);
+  if (after && !/^[\s.,;:!?)]/.test(after)) t += " ";
+  document.execCommand("insertText", false, t) || (ta.value = ta.value.slice(0, at) + t + after);
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function tagPickKey(e) {
+  const p = TAGS.pick, items = [...p.el.querySelectorAll(".tp-item")];
+  if (e.key === "Escape") { e.preventDefault(); tagPickClose(); return true; }
+  if (!items.length) return false;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); p.i = (p.i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+    items.forEach((x, i) => x.classList.toggle("on", i === p.i)); return true;
+  }
+  if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); tagPickChoose(p.slots[p.i].n); return true; }
+  return false;
+}
+const tagSyncPrompt = () => { const ta = $("#prompt"); if (ta && ta._tagSync) ta._tagSync(); tagCaption(); };
+tagOverlay($("#prompt"));
+
+// --- под промптом: что получит модель вместо меток + «Показать текст» (итоговый промпт с сервера)
+const TAGP = { peek: false, seq: 0 };
+function finalParams() {
+  const p = { prompt: F.prompt, negative: F.negative, width: F.width, height: F.height };
+  if (F.camera && F.camera.enabled) p.camera = { ...F.camera };
+  return p;
+}
+async function fetchFinalPrompt() {
+  const files = {}; for (const [k, v] of Object.entries(F.files)) if (v) files[k] = v;
+  return api("/api/prompt/final", { model_id: F.model, mode_id: F.mode, params: finalParams(), files }, { quiet: true });
+}
+const tagCaption = debounce(async () => {
+  const box = $("#tagCaption"); if (!box) return;
+  const tags = tagRanges(F.prompt || "");
+  const camOn = !!(F.camera && F.camera.enabled);
+  if (!tags.length) { setVisible(box, false); box.innerHTML = ""; return; }
+  const seq = ++TAGP.seq;
+  let r; try { r = await fetchFinalPrompt(); } catch (e) { return; }
+  if (seq !== TAGP.seq) return;
+  box.innerHTML = "";
+  const slots = tagSlots();
+  const used = [...new Set(tags.map((t) => t[2]))].sort((a, b) => a - b);
+  const miss = used.filter((n) => !(slots[n - 1] && slots[n - 1].token));
+  box.append(h("span", { class: "tag-cap-t" }, "Метки примеров: " + used.map((n) => "@image" + n).join(", ") +
+    (miss.length ? ` · нет примера для ${miss.map((n) => "@image" + n).join(", ")} — метка будет убрана` : "")),
+    camOn ? null : h("button", { type: "button", class: "btn small", onclick: () => { TAGP.peek = !TAGP.peek; tagCaption(); } }, TAGP.peek ? "Скрыть текст" : "Показать текст"));
+  if (TAGP.peek && !camOn) box.append(h("div", { class: "cam-peek" }, h("div", { class: "muted small" }, "Модель получит:"), h("code", {}, r.prompt || "—")));
+  setVisible(box, true);
+}, 200);
+$("#prompt").addEventListener("input", tagCaption);
+$("#modelSelect").addEventListener("change", () => setTimeout(tagSyncPrompt, 80));
+$("#modeTabs").addEventListener("click", () => setTimeout(tagSyncPrompt, 80));
+setTimeout(tagSyncPrompt, 600);
+
+
+// ====================== мост для «Сцены» (iframe previz/) ======================
+// Сцена берёт отсюда модель/режим/размер с «Создать» и ставит шоты в общую очередь.
+window.GSBridge = {
+  form() { return JSON.parse(JSON.stringify(F)); },
+  target() {
+    const m = curModel(), md = curMode();
+    return { model_id: F.model, mode_id: F.mode, model_name: m ? m.name : F.model, mode_title: md ? md.title : F.mode,
+      is_video: !!(md && md.is_video), width: F.width, height: F.height, control: !!(md && md.reference && md.reference.kind === "control") };
+  },
+  // параметры генерации как у кнопки «Создать», но с промптом шота
+  params(prompt, seconds) {
+    const md = curMode(), m = curModel();
+    const p = { prompt, negative: F.negative, width: F.width, height: F.height, steps: F.steps, cfg: F.cfg, seed: F.seedRandom ? -1 : F.seed,
+      loras: F.loras.map((l) => ({ file: l.file, strength: l.strength })), te_device: F.teCpu ? "cpu" : "default" };
+    if (md && md.is_video) { p.fps = F.fps; p.seconds = Math.max(1, Math.min(10, +seconds || F.seconds)); } else p.photo = true;
+    if (F.custom && m) { const c = (m.custom || []).find((x) => x.id === F.custom); if (c) { p.model_file = c.comfy_name; p.custom_id = c.id; } }
+    for (const o of (md && md.options) || []) if (F.opts[o.id] !== undefined) p[o.id] = F.opts[o.id];
+    return p;
+  },
+  history() { return S.history || []; },
+  fileUrl,
+  refresh() { loadHistory(); },
+  openTasks() { switchTab("create"); setTimeout(() => { const g = $("#histGrid"); if (g) g.scrollIntoView({ block: "start" }); }, 80); },
+};

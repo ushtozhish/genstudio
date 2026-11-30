@@ -1,6 +1,6 @@
 {
  "version": 1,
- "updated": "2026-11-29",
+ "updated": "2026-11-30",
  "files": {
   "umt5_xxl_fp8": {
    "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -839,6 +839,19 @@
     "family": "video",
     "max_words": 120
    },
+   "ref_tag": {
+    "i2v": [
+     "the first frame"
+    ],
+    "flf": [
+     "the first frame",
+     "the last frame"
+    ],
+    "depth": [
+     "the reference image",
+     "the reference image"
+    ]
+   },
    "prompt_lang": "en_better",
    "prompt_lang_note": "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."
   },
@@ -1004,6 +1017,15 @@
    "prompt_style": {
     "family": "video",
     "max_words": 120
+   },
+   "ref_tag": {
+    "i2v": [
+     "the first frame"
+    ],
+    "flf": [
+     "the first frame",
+     "the last frame"
+    ]
    },
    "prompt_lang": "en_better",
    "prompt_lang_note": "Wan (umT5) понимает русский слабо: детали света и камеры теряются — лучше перевести."
@@ -1223,6 +1245,15 @@
     "family": "video",
     "max_words": 160
    },
+   "ref_tag": {
+    "i2v": [
+     "the first frame"
+    ],
+    "control": [
+     "the reference image",
+     "the first frame"
+    ]
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -1366,6 +1397,11 @@
    "prompt_style": {
     "family": "video",
     "max_words": 160
+   },
+   "ref_tag": {
+    "i2v": [
+     "the first frame"
+    ]
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -1516,6 +1552,11 @@
    "prompt_style": {
     "family": "video",
     "max_words": 120
+   },
+   "ref_tag": {
+    "i2v": [
+     "the first frame"
+    ]
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -1668,6 +1709,11 @@
    "prompt_style": {
     "family": "video",
     "max_words": 120
+   },
+   "ref_tag": {
+    "i2v": [
+     "the first frame"
+    ]
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -1884,6 +1930,11 @@
     "family": "photo_nl",
     "max_words": 200,
     "no_negative": true
+   },
+   "ref_tag": {
+    "control": [
+     "the reference image"
+    ]
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -2420,6 +2471,9 @@
     "max_words": 200,
     "no_negative": true
    },
+   "ref_tag": {
+    "ref": ""
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2564,6 +2618,9 @@
     "max_words": 200,
     "no_negative": true
    },
+   "ref_tag": {
+    "ref": "image {n}"
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2703,6 +2760,9 @@
     "max_words": 200,
     "no_negative": true
    },
+   "ref_tag": {
+    "ref": "image {n}"
+   },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
   },
@@ -2793,6 +2853,9 @@
     "family": "photo_nl",
     "max_words": 200,
     "no_negative": true
+   },
+   "ref_tag": {
+    "ref": "image {n}"
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."
@@ -3160,6 +3223,11 @@
    "prompt_style": {
     "family": "photo_nl",
     "max_words": 200
+   },
+   "ref_tag": {
+    "control": [
+     "the reference image"
+    ]
    },
    "prompt_lang": "multi",
    "prompt_lang_note": "Понимает русский, но на английском результат обычно точнее."

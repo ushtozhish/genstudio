@@ -101,6 +101,8 @@ def normalize(state: dict | None) -> dict:
     for k in ("start", "end"):
         p = s.get(k)
         out[k] = pose(p, subj) if isinstance(p, dict) else None
+    if isinstance(mv.get("text"), str) and mv["text"].strip():   # движение «Сцены», которого нет в списке (зум, вертиго…)
+        out["move"]["text"] = mv["text"].strip()[:400]
     return out
 
 
@@ -243,6 +245,8 @@ def _shot_en(p: dict, s: dict, aspect: float) -> str:
 
 def movement_phrase(s: dict, aspect: float = 1.5) -> str:
     mv = s["move"]
+    if mv.get("text"):
+        return mv["text"]
     t, k = mv["type"], mv["amount"]
     pace = "slow" if k < 0.4 else ("steady" if k < 0.75 else "fast")
     if t == "static":

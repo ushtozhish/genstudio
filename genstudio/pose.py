@@ -1,0 +1,313 @@
+"""Поза → слова: скелет персонажа из 3D «Сцены» → короткий английский текст для промпта.
+
+Вход — суставы в мировых координатах сцены (метры; x — восток, y — север, z — вверх, как в превизе):
+    joints: pelvis, chest, neck, head, face (точка перед лицом — куда смотрит),
+            shoulderL/R, elbowL/R, wristL/R, hipL/R, kneeL/R, ankleL/R, footL/R
+    (L/R — левая/правая сторона САМОГО персонажа); forward — горизонтальное направление «вперёд» тела (x, y);
+    height — рост, м. Предметы (props): {tag, x, y, z(низ), w, d, h, az} — коробки/цилиндры сцены.
+    Камера: {x, y, z, yaw, pitch, hfov, aspect} — yaw 0 = север, 90 = восток (как в превизе).
+Выход — описание позы, контактов с предметами, места в кадре и направления относительно камеры.
+Одни правила для скелета превиза и будущих ригов с поворотами суставов (фаза 2) — нужен только этот формат.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+V = tuple[float, float, float]
+
+
+def _v(p) -> V:
+    if isinstance(p, dict):
+        return (float(p.get("x", 0)), float(p.get("y", 0)), float(p.get("z", 0)))
+    return (float(p[0]), float(p[1]), float(p[2]))
+
+
+def sub(a: V, b: V) -> V:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def dot(a: V, b: V) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def length(a: V) -> float:
+    return math.sqrt(dot(a, a))
+
+
+def unit(a: V) -> V:
+    n = length(a) or 1e-9
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def angle(a: V, b: V) -> float:
+    return math.degrees(math.acos(max(-1.0, min(1.0, dot(unit(a), unit(b))))))
+
+
+def joint_angle(a: V, b: V, c: V) -> float:
+    """Угол в суставе b (180 — прямая конечность)."""
+    return angle(sub(a, b), sub(c, b))
+
+
+# ---------------------------------------------------------------- предметы: касание кистью/стопой/тазом
+def prop_contact(p: V, props: list[dict], tol: float = 0.07) -> tuple[dict, str] | None:
+    """Точка у поверхности предмета → (предмет, 'top'|'side'). Коробка с поворотом az; цилиндр — как коробка."""
+    best = None
+    for pr in props or []:
+        cx, cy = float(pr.get("x", 0)), float(pr.get("y", 0))
+        z0 = float(pr.get("z", pr.get("dz", 0)) or 0)
+        w, d, h = float(pr.get("w", 0.5)), float(pr.get("d", 0.5)), float(pr.get("h", 0.5))
+        az = math.radians(float(pr.get("az", 0)))
+        dx, dy = p[0] - cx, p[1] - cy
+        # локальные оси предмета: «вперёд» = (sin az, cos az), «вправо» = (cos az, -sin az)
+        lx = dx * math.cos(az) - dy * math.sin(az)
+        ly = dx * math.sin(az) + dy * math.cos(az)
+        ex, ey = max(0.0, abs(lx) - w / 2), max(0.0, abs(ly) - d / 2)
+        top = z0 + h
+        if ex <= tol and ey <= tol and abs(p[2] - top) <= tol + 0.03:
+            dist, kind = abs(p[2] - top), "top"
+        elif math.hypot(ex, ey) <= tol and z0 - 0.02 <= p[2] <= top + 0.02 and (ex > 0 or ey > 0):
+            dist, kind = math.hypot(ex, ey), "side"
+        else:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, pr, kind)
+    return (best[1], best[2]) if best else None
+
+
+def _name(pr: dict) -> str:
+    t = str(pr.get("tag") or pr.get("label") or "object").lstrip("@")
+    return t if t.lower().startswith(("the ", "a ", "an ")) else "the " + t
+
+
+# ---------------------------------------------------------------- поза тела
+def classify(sk: dict, props: list[dict] | None = None) -> dict:
+    """→ {posture, lean, head, arms{L,R}, legs, contacts[], words} — words: английская фраза позы."""
+    J = {k: _v(v) for k, v in (sk.get("joints") or {}).items()}
+    h = float(sk.get("height") or 1.75)
+    fw = sk.get("forward") or (0, 1)
+    fwd = unit((float(fw[0]), float(fw[1]), 0.0))
+    up = (0.0, 0.0, 1.0)
+    pelvis, neck = J["pelvis"], J.get("neck") or J["chest"]
+    torso = sub(neck, pelvis)
+    tilt = angle(torso, up)                                       # 0 — вертикально
+    ground = float(sk.get("ground", 0.0))
+    pz = pelvis[2] - ground
+    knees = [J[k][2] - ground for k in ("kneeL", "kneeR") if k in J]
+    wrists = [J[k][2] - ground for k in ("wristL", "wristR") if k in J]
+    face = unit(sub(J["face"], J["head"])) if "face" in J and "head" in J else fwd
+    seat = prop_contact((pelvis[0], pelvis[1], pelvis[2] - 0.12 * h), props or [], tol=0.12)
+    knee_ang = [joint_angle(J["hip" + s], J["knee" + s], J["ankle" + s]) for s in "LR" if "knee" + s in J]
+    contacts = []
+
+    if tilt > 55 and pz >= 0.25 * h and wrists and min(wrists) < 0.08 * h and knees and min(knees) < 0.1 * h:
+        posture = "on all fours"
+    elif tilt > 60 and pz < 0.45 * h:
+        posture = "lying on the back" if face[2] > 0.3 else "lying face down" if face[2] < -0.3 else "lying on the side"
+    elif knees and min(knees) < 0.07 * h and pz > 0.25 * h:
+        posture = "kneeling on both knees" if max(knees) < 0.07 * h else "kneeling on one knee"
+    elif seat and seat[1] == "top" and pz < 0.75 * h:
+        posture = f"sitting on {_name(seat[0])}"
+        contacts.append({"part": "pelvis", "prop": seat[0].get("tag"), "where": "top"})
+    elif pz < 0.18 * h:
+        posture = "sitting cross-legged on the ground" if _crossed(J) or (knee_ang and min(knee_ang) < 70) else "sitting on the ground"
+    elif pz < 0.45 * h:
+        posture = "crouching"
+    else:
+        posture = "standing"
+
+    # наклон корпуса — только у стоящих/сидящих/на коленях
+    lean = ""
+    if not posture.startswith(("lying", "on all fours")):
+        hor = (torso[0], torso[1], 0.0)
+        if tilt > 12:
+            lean = "leaning forward" if dot(unit(hor), fwd) > 0.3 else "leaning back" if dot(unit(hor), fwd) < -0.3 else "leaning to the side"
+
+    # голова: поворот и наклон относительно корпуса
+    head = ""
+    fh = (face[0], face[1], 0.0)
+    if length(fh) > 0.2:
+        yaw = math.degrees(math.atan2(fwd[0] * fh[1] - fwd[1] * fh[0], dot(fwd, unit(fh))))   # +: влево (против часовой сверху)
+        if abs(yaw) > 25 and not posture.startswith("lying"):
+            head = "head turned to " + ("the left" if yaw > 0 else "the right")
+    if face[2] > 0.45 and not posture.startswith("lying"):
+        head = (head + ", " if head else "") + "looking up"
+    elif face[2] < -0.45 and not posture.startswith("lying"):
+        head = (head + ", " if head else "") + "looking down"
+
+    arms = {}
+    for s, side in (("L", "left"), ("R", "right")):
+        if "wrist" + s not in J or "shoulder" + s not in J:
+            continue
+        sh, el, wr = J["shoulder" + s], J["elbow" + s], J["wrist" + s]
+        ang = joint_angle(sh, el, wr)
+        c = prop_contact(wr, props or [])
+        if c:
+            arms[s] = f"{side} hand resting on {_name(c[0])}" + (" edge" if c[1] == "side" else "")
+            contacts.append({"part": "hand" + s, "prop": c[0].get("tag"), "where": c[1]})
+            continue
+        reach = dot(sub(wr, sh), fwd)
+        if wr[2] > sh[2] + 0.05 * h:
+            arms[s] = f"{side} arm raised"
+        elif reach > 0.22 * h and wr[2] > pelvis[2]:
+            arms[s] = f"{side} arm extended forward"
+        elif ang < 125:
+            arms[s] = f"{side} arm bent"
+        else:
+            arms[s] = f"{side} arm at the side"
+
+    legs = []
+    if not posture.startswith(("lying", "sitting cross")):
+        if _crossed(J):
+            legs.append("legs crossed")
+        for s, side in (("L", "left"), ("R", "right")):
+            if "foot" + s in J:
+                c = prop_contact(J["foot" + s], props or [])
+                if c and c[1] == "top":
+                    legs.append(f"{side} foot on {_name(c[0])}")
+                    contacts.append({"part": "foot" + s, "prop": c[0].get("tag"), "where": "top"})
+        if posture == "standing" and knee_ang:
+            bent = [s for s, a in zip(("left", "right"), knee_ang) if a < 150]
+            if len(bent) == 2:
+                legs.append("knees bent")
+            elif len(bent) == 1:
+                legs.append(f"{bent[0]} knee bent")
+
+    arm_txt = _arms_text(arms)
+    parts = [posture] + [x for x in (lean, head, arm_txt) if x] + legs
+    return {"posture": posture, "lean": lean, "head": head, "arms": arms, "legs": legs, "contacts": contacts,
+            "words": ", ".join(parts)}
+
+
+def _crossed(J: dict) -> bool:
+    """Ноги скрещены: лодыжки поменялись сторонами относительно бёдер."""
+    if not all(k in J for k in ("hipL", "hipR", "ankleL", "ankleR")):
+        return False
+    hx = sub(J["hipL"], J["hipR"])
+    ax = sub(J["ankleL"], J["ankleR"])
+    hx2, ax2 = (hx[0], hx[1], 0.0), (ax[0], ax[1], 0.0)
+    return length(ax2) > 0.03 and dot(hx2, ax2) < 0
+
+
+def _arms_text(arms: dict) -> str:
+    if not arms:
+        return ""
+    a, b = arms.get("L"), arms.get("R")
+    if a and b:
+        ka, kb = a.split(" ", 1)[1], b.split(" ", 1)[1]
+        if ka == kb and "resting" not in ka:
+            return "both " + ka.replace("arm ", "arms ").replace("hand ", "hands ").replace("the side", "the sides")
+        return f"{a}, {b}"
+    return a or b or ""
+
+
+# ---------------------------------------------------------------- место в кадре
+def frame_position(p: V, cam: dict) -> dict | None:
+    """Точка → координаты в кадре (-1..1 по x вправо, по y вверх) и расстояние; None — за камерой."""
+    yaw, pitch = math.radians(float(cam.get("yaw", 0))), math.radians(float(cam.get("pitch", 0)))
+    fwd = (math.sin(yaw) * math.cos(pitch), math.cos(yaw) * math.cos(pitch), math.sin(pitch))
+    right = (math.cos(yaw), -math.sin(yaw), 0.0)
+    upv = (right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0])
+    d = sub(p, _v(cam))
+    z = dot(d, fwd)
+    if z <= 0.05:
+        return None
+    hf = math.radians(float(cam.get("hfov", 50)))
+    aspect = float(cam.get("aspect", 16 / 9))
+    tx = math.tan(hf / 2)
+    ty = tx / aspect
+    return {"x": dot(d, right) / z / tx, "y": dot(d, upv) / z / ty, "depth": z, "dist": length(d)}
+
+
+def placement(sk: dict, cam: dict) -> dict:
+    J = {k: _v(v) for k, v in (sk.get("joints") or {}).items()}
+    c = J.get("chest") or J["pelvis"]
+    fp = frame_position(c, cam)
+    if fp is None:
+        return {"in_frame": False, "words": "behind the camera"}
+    x = fp["x"]
+    where = ("on the far left of the frame" if x < -0.6 else "on the left of the frame" if x < -0.2 else
+             "in the centre of the frame" if x <= 0.2 else "on the right of the frame" if x <= 0.6 else
+             "on the far right of the frame")
+    if abs(x) > 1.05:
+        where = "just out of frame " + ("left" if x < 0 else "right")
+    # к камере лицом / профиль / спиной: «вперёд» тела против направления на камеру
+    fw = sk.get("forward") or (0, 1)
+    f = unit((float(fw[0]), float(fw[1]), 0.0))
+    to_cam = unit((cam["x"] - c[0], cam["y"] - c[1], 0.0))
+    a = angle(f, to_cam)
+    if a < 40:
+        facing = "facing the camera"
+    elif a > 140:
+        facing = "with the back to the camera"
+    else:
+        # куда смотрит в кадре: проекция «вперёд» на ось «вправо» камеры
+        yaw = math.radians(float(cam.get("yaw", 0)))
+        right = (math.cos(yaw), -math.sin(yaw), 0.0)
+        facing = ("in profile, facing screen right" if dot(f, right) > 0 else "in profile, facing screen left") if a > 65 else \
+            ("three-quarter view, facing screen right" if dot(f, right) > 0 else "three-quarter view, facing screen left")
+    dist = fp["dist"]
+    return {"in_frame": abs(x) <= 1.05, "x": x, "depth": fp["depth"], "dist": dist, "facing": facing,
+            "words": f"{where}, about {dist:.0f} m from the camera, {facing}" if dist >= 1.5 else
+                     f"{where}, close to the camera, {facing}"}
+
+
+def describe(people: list[dict], props: list[dict], cam: dict | None, looks: dict | None = None) -> list[dict]:
+    """Все персонажи кадра → [{tag, text}], ближние к камере — первыми; «in front of / behind» — между ними."""
+    out = []
+    for sk in people:
+        pose = classify(sk, props)
+        pl = placement(sk, cam) if cam else {"in_frame": True, "words": "", "depth": 0}
+        if cam and not pl.get("in_frame", True):
+            continue
+        name = str(sk.get("tag") or sk.get("label") or "a person").lstrip("@")
+        look = (looks or {}).get(sk.get("tag") or "", "")
+        out.append({"tag": sk.get("tag"), "name": name, "pose": pose, "place": pl, "depth": pl.get("depth", 0), "look": look})
+    out.sort(key=lambda r: r["depth"])
+    for i, r in enumerate(out):
+        rel = ""
+        if len(out) > 1 and cam:
+            if i == 0 and out[1]["depth"] - r["depth"] > 1.0:
+                rel = f"in front of {out[1]['name']}"
+            elif i > 0 and r["depth"] - out[0]["depth"] > 1.0:
+                rel = f"behind {out[0]['name']}"
+        who = r["name"] + (f" ({r['look']})" if r["look"] else "")
+        bits = [r["pose"]["words"]] + [x for x in (r["place"].get("words"), rel) if x]
+        r["text"] = f"{who}: " + "; ".join(bits)
+    return out
+
+
+def pose_tags(pose: dict) -> list[str]:
+    """Для тег-моделей (Anima/SDXL): поза → теги Danbooru."""
+    p = pose["posture"]
+    t = {"standing": "standing", "crouching": "squatting", "on all fours": "all fours",
+         "lying on the back": "lying, on back", "lying face down": "lying, on stomach", "lying on the side": "lying, on side",
+         "kneeling on both knees": "kneeling", "kneeling on one knee": "on one knee",
+         "sitting on the ground": "sitting, on ground", "sitting cross-legged on the ground": "indian style, sitting"}.get(p)
+    tags = [t] if t else (["sitting"] if p.startswith("sitting") else [])
+    if pose["lean"] == "leaning forward":
+        tags.append("leaning forward")
+    if pose["lean"] == "leaning back":
+        tags.append("leaning back")
+    if "looking up" in pose["head"]:
+        tags.append("looking up")
+    if "looking down" in pose["head"]:
+        tags.append("looking down")
+    arms = " ".join(pose["arms"].values())
+    if arms.count("raised") == 2:
+        tags.append("arms up")
+    elif "raised" in arms:
+        tags.append("arm up")
+    if "extended forward" in arms:
+        tags.append("outstretched arm")
+    if "at the side" in arms and arms.count("at the side") == 2:
+        tags.append("arms at sides")
+    if "legs crossed" in pose["legs"]:
+        tags.append("crossed legs")
+    return tags
+
+
+def summary(rows: list[dict]) -> str:
+    return " ".join(r["text"].rstrip(".") + "." for r in rows)
+
+

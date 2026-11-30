@@ -96,6 +96,8 @@ class App:
         self.translator = Translator(lambda: self.cfg.models_dir, lambda: self.cfg.get("hf_token") or "")
         from .voice import Voice
         self.voice = Voice(lambda: self.cfg.models_dir, self.cfg, self.hw, lambda: self.cfg.get("hf_token") or "")
+        from .scenes import Scenes
+        self.scenes = Scenes(self.cfg)
         self.focus_cb: Callable[[], None] | None = None
         self.quit_cb: Callable[[], None] | None = None
         self.pick_folder_cb = None
@@ -1266,6 +1268,128 @@ def build_app(state: App) -> web.Application:
             return err(f"Голосовой ввод не сработал: {e}")
         return ok(res)
 
+    # ---------- «Сцена» (порт «Превиз Omni»): проекты на диске вместо базы артефакта ----------
+    def scene_err(e: Exception):
+        if isinstance(e, FileNotFoundError):
+            return err(str(e) or "Не найдено", 404)
+        return err(str(e))
+
+    @r.get("/api/scene/projects")
+    async def scene_projects(request):
+        return ok({"projects": S.scenes.projects(), "root": str(S.scenes.root())})
+
+    @r.post("/api/scene/projects/new")
+    async def scene_project_new(request):
+        b = await body(request)
+        try:
+            pid = S.scenes.create(str(b.get("title") or "Новый проект"), b.get("clips") or None, b.get("meta") or None)
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return ok({"id": pid})
+
+    @r.post("/api/scene/projects/import")
+    async def scene_project_import(request):
+        """Перенос данных превиза-артефакта: {meta, clips} или {"project/meta": …, "clips/<id>": …}."""
+        b = await body(request)
+        try:
+            pid = S.scenes.import_data(b.get("data") or b, b.get("title"))
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return ok({"id": pid})
+
+    @r.get("/api/scene/db")
+    async def scene_db(request):
+        try:
+            return ok(S.scenes.snapshot(request.query.get("project") or ""))
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+
+    @r.post("/api/scene/db/set")
+    async def scene_db_set(request):
+        b = await body(request)
+        try:
+            doc = S.scenes.set_doc(str(b.get("project") or ""), str(b.get("path") or ""), b.get("data") or {},
+                                   merge=bool(b.get("merge")))
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return ok({"doc": doc})
+
+    @r.post("/api/scene/db/delete")
+    async def scene_db_delete(request):
+        b = await body(request)
+        try:
+            S.scenes.delete_doc(str(b.get("project") or ""), str(b.get("path") or ""))
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return ok()
+
+    @r.post("/api/scene/db/add")
+    async def scene_db_add(request):
+        b = await body(request)
+        try:
+            S.scenes.log(str(b.get("project") or ""), b.get("data") or {})
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return ok()
+
+    @r.post("/api/scene/files/{op}")
+    async def scene_files(request):
+        """Замена помощника host:previz-files: get_folder | pick_folder | write_files | open_folder."""
+        op = request.match_info["op"]
+        b = await body(request)
+        pid = str(b.get("project") or "")
+        try:
+            if op == "get_folder":
+                return ok({"root": str(S.scenes.export_dir(pid))})
+            if op == "pick_folder":
+                if not S.pick_folder_cb:
+                    return ok({"root": str(S.scenes.export_dir(pid)), "native": False})
+                cur = str(S.scenes.export_dir(pid))
+                res = await asyncio.get_running_loop().run_in_executor(None, S.pick_folder_cb, cur)
+                if res:
+                    S.scenes.set_doc(pid, "project/meta", {"exportDir": str(res)}, merge=True)
+                return ok({"root": str(S.scenes.export_dir(pid))})
+            if op == "write_files":
+                files = await asyncio.get_running_loop().run_in_executor(None, S.scenes.write_files, pid, b.get("files") or [])
+                return ok({"written": len(files)})
+            if op == "open_folder":
+                base = S.scenes.export_dir(pid)
+                sub = str(b.get("path") or "").replace("\\", "/").strip("/")
+                target = (base / sub) if sub and ".." not in sub.split("/") else base
+                open_in_explorer(target if target.exists() else base)
+                return ok({})
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return err("неизвестная операция")
+
+    @r.post("/api/scene/shot_prompt")
+    async def scene_shot_prompt(request):
+        """Шот «Сцены» → промпт под модель/режим: {model_id, mode_id, width, height, shot} → {prompt, parts, camera}."""
+        from . import camera as CAM
+        from . import shotprompt as SP
+        b = await body(request)
+        m = S.mm.model(b.get("model_id") or "") or {}
+        try:
+            mode = next((x for x in _wf().list_modes(b.get("model_id") or "") if x.get("id") == b.get("mode_id")), None)
+        except Exception:  # noqa: BLE001
+            mode = None
+        t = CAM.for_target(m, mode, b.get("width"), b.get("height"))
+        try:
+            res = SP.build(b.get("shot") or {}, t["family"], t["is_video"], t["image_conditioned"], t["aspect"] or 16 / 9)
+        except Exception as e:  # noqa: BLE001
+            return err(f"Не удалось собрать промпт шота: {e}")
+        return ok({**res, "target": t})
+
+    @r.get("/api/scene/export_zip")
+    async def scene_export_zip(request):
+        pid = request.query.get("project") or ""
+        try:
+            data = await asyncio.get_running_loop().run_in_executor(None, S.scenes.export_zip, pid)
+        except Exception as e:  # noqa: BLE001
+            return scene_err(e)
+        return web.Response(body=data, content_type="application/zip",
+                            headers={"Content-Disposition": f'attachment; filename="{pid}.zip"'})
+
     @r.post("/api/voice/unload")
     async def voice_unload(request):
         await asyncio.get_running_loop().run_in_executor(None, S.voice.unload)
@@ -1736,6 +1860,40 @@ def build_app(state: App) -> web.Application:
             return err(f"Не удалось начать перетаскивание: {e}")
         return ok({"started": started})
 
+    def assemble_prompt(p: dict, m: dict, mode: dict, files: dict) -> tuple[dict, str]:
+        """Итоговый промпт при отправке: метки «@imageN» → формат модели (reftags), затем фраза «Камеры».
+        В params: prompt_user — как в поле (с метками), prompt — что ушло модели."""
+        from . import reftags as RT
+        raw = str(p.get("prompt") or "")
+        text = RT.rewrite(raw, m, mode, files)
+        p = dict(p)
+        if isinstance(p.get("negative"), str) and RT.TAG_RE.search(p["negative"]):
+            p["negative"] = RT.rewrite(p["negative"], {}, mode)          # в негативе метки не нужны
+        cam = p.get("camera")
+        if isinstance(cam, dict) and cam.get("enabled"):
+            from . import camera as CAM
+            t = CAM.for_target(m, mode, p.get("width"), p.get("height"))
+            cam = CAM.normalize(cam)
+            text, cl = CAM.assemble(text, cam, t["family"], t["aspect"], t["is_video"], t["image_conditioned"])
+            p.update({"camera": cam, "camera_clause": cl})
+        else:
+            p.pop("camera", None)
+        if text != raw:
+            p.update({"prompt_user": raw, "prompt": text})
+        return p, text
+
+    @r.post("/api/prompt/final")
+    async def prompt_final(request):
+        """«Показать текст»: что уйдёт модели — метки референсов заменены, фраза камеры добавлена."""
+        b = await body(request)
+        m = S.mm.model(b.get("model_id") or "") or {}
+        try:
+            mode = next((x for x in _wf().list_modes(b.get("model_id") or "") if x.get("id") == b.get("mode_id")), {}) or {}
+        except Exception:  # noqa: BLE001
+            mode = {}
+        p, text = assemble_prompt(b.get("params") or {}, m, mode, b.get("files") or {})
+        return ok({"prompt": text, "negative": p.get("negative") or "", "camera_clause": p.get("camera_clause") or ""})
+
     @r.post("/api/generate")
     async def generate(request):
         b = await body(request)
@@ -1763,18 +1921,11 @@ def build_app(state: App) -> web.Application:
         mode = next((x for x in _wf().list_modes(b["model_id"]) if x.get("id") == b["mode_id"]), {}) or {}
         # «Камера»: текст о кадре добавляется к промпту только здесь, при отправке (поле промпта не меняется)
         p = {k: v for k, v in p.items() if k not in ("prompt_user", "camera_clause")}
-        cam = p.get("camera")
-        if isinstance(cam, dict) and cam.get("enabled"):
-            from . import camera as CAM
-            t = CAM.for_target(m, mode, p.get("width"), p.get("height"))
-            cam = CAM.normalize(cam)
-            final, cl = CAM.assemble(str(p.get("prompt") or ""), cam, t["family"], t["aspect"], t["is_video"],
-                                     t["image_conditioned"])
-            p = {**p, "camera": cam, "prompt_user": str(p.get("prompt") or ""), "prompt": final, "camera_clause": cl}
-        else:
-            p.pop("camera", None)
+        p, _final = assemble_prompt(p, m, mode, b.get("files") or {})
         b = {**b, "params": p}
-        meta = {"model_name": m.get("name", b["model_id"]), "mode_title": mode.get("title", b["mode_id"]),
+        sref = p.get("scene_ref") if isinstance(p.get("scene_ref"), dict) else None
+        meta = {"model_name": m.get("name", b["model_id"]),
+                "mode_title": ((str(sref.get("label")) + " · ") if sref and sref.get("label") else "") + mode.get("title", b["mode_id"]),
                 "prompt": str(p.get("prompt_user") or p.get("prompt") or "")[:300], "width": p.get("width"),
                 "height": p.get("height"), "camera": CAM_caption(p, m, mode),
                 "seconds": None if p.get("photo") else p.get("seconds"), "photo": bool(p.get("photo")),

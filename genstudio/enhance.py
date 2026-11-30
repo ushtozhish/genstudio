@@ -230,6 +230,11 @@ def write_system_prompt(style: dict) -> str:
         rules += ("- CAMERA IS SPECIFIED SEPARATELY by the user and appended automatically: do NOT write any shot size, "
                   "camera angle, viewpoint, lens, focal length, framing or camera movement. Describe everything "
                   "else (subject, action, wardrobe, setting, lighting, color, texture).\n")
+    if style.get("ref_tags"):
+        rules += ("- REFERENCE TAGS: the idea uses " + ", ".join(style["ref_tags"]) + " to point at the user's "
+                  "reference images. Copy every tag VERBATIM into the prompt where that image is meant (\"the woman "
+                  "from @image1 wearing the jacket from @image2\"); never rename, translate, renumber, merge or drop "
+                  "them and do not describe what the reference images contain beyond what the idea says.\n")
     ex = "\n\n".join(f"IDEA: {i}\nPROMPT: {o}" for i, o in st["examples"])
     return ("You are a senior prompt engineer, photographer and colorist. You turn a short idea into a precise, "
             f"production-quality English prompt for the image/video model \"{style['model_name']}\".\n"
@@ -268,6 +273,8 @@ def check_system_prompt(style: dict) -> str:
            "specified" + (" together with motion and camera movement" if style["is_video"] else "") + ";\n")
         + f"4. length — at most {style['max_words']} words;\n"
         f"5. style — matches the target style: {STYLES[style['family']]['title_en']};\n"
+        + ("5b. ref_tags — the tags " + ", ".join(style["ref_tags"]) + " are present verbatim;\n"
+           if style.get("ref_tags") else "") +
         "6. no_meta — no titles, quotes around the whole prompt, \"Prompt:\", explanations or markdown; English only.\n"
         "If anything fails, write a corrected prompt in \"fixed_prompt\" that fixes ONLY the issues and keeps "
         "everything else; otherwise copy the draft into \"fixed_prompt\". " + neg + "\n"
@@ -338,6 +345,12 @@ def local_checks(prompt: str, style: dict) -> list[dict]:
             and words >= min(style["min_words"], 10)},
            {"id": "no_meta", "title": "нет лишнего текста", "ok": not _META.match(prompt or "") and "```" not in prompt},
            {"id": "english", "title": "на английском", "ok": not _CYR.search(no_quotes)}]
+    tags = style.get("ref_tags") or []
+    if tags:
+        have = {t.lower() for t in re.findall(r"@image\d+", prompt or "", re.I)}
+        lost = [t for t in tags if t.lower() not in have]
+        res.append({"id": "ref_tags", "title": "метки примеров на месте: " + ", ".join(tags) if not lost else
+                    "потеряны метки: " + ", ".join(lost), "ok": not lost})
     return res
 
 
@@ -438,6 +451,7 @@ class Enhancer:
         style = self.target(src.get("model_id") or "", src.get("mode_id"))
         style["camera_separate"] = bool(src.get("camera_separate"))
         idea = str(src.get("idea") or "").strip()
+        style["ref_tags"] = sorted({t.lower() for t in re.findall(r"@image\d+", idea, re.I)}, key=lambda t: int(t[6:]))
         if not idea:
             raise RuntimeError("Напишите идею в поле промпта")
         vid = self.describer.variant(req.get("variant"))

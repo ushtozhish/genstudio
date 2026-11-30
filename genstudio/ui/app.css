@@ -582,3 +582,28 @@ body.gs-dragging .drop.over, .drop.over { border-color: var(--accent); border-st
 .cam-legend .lg-arrow::after { content: ""; position: absolute; right: -5px; top: -4px; border-left: 7px solid #e05a47; border-top: 5.5px solid transparent; border-bottom: 5.5px solid transparent; }
 .cam-legend .lg-item { display: inline-flex; align-items: center; gap: 6px; }
 .cam-legend .lg-cone { width: 0; height: 0; border-top: 6px solid transparent; border-bottom: 6px solid transparent; border-left: 16px solid #ffb02e; flex: none; }
+
+/* метки примеров «@image1»: подложка с подсветкой за прозрачным полем */
+.tagwrap { position: relative; border-radius: 8px; background: var(--bg2); }
+.tagwrap .tag-back { position: absolute; left: 0; top: 0; right: 0; overflow: hidden; pointer-events: none;
+  border: 1px solid transparent; border-radius: 8px; padding: 7px 10px; font: inherit; line-height: 1.4;
+  white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; color: transparent; }
+.tagwrap textarea.tag-ta { position: relative; background: transparent; display: block; }
+.tag-back mark { color: transparent; background: rgba(106,163,255,.30); border-radius: 4px; box-shadow: 0 0 0 1px rgba(106,163,255,.65); }
+.tag-back mark.miss { background: rgba(239,106,106,.25); box-shadow: 0 0 0 1px rgba(239,106,106,.6); }
+.tag-back .tag-caret { color: transparent; }
+.tag-tip { position: fixed; z-index: 60; width: 170px; padding: 6px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line2); pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.tag-tip img, .tag-tip video { width: 100%; max-height: 120px; object-fit: contain; display: block; border-radius: 4px; background: #000; margin-bottom: 4px; }
+.tag-pick { position: absolute; z-index: 20; min-width: 200px; max-width: 280px; padding: 4px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line2); box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+.tag-pick .tp-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.tag-pick .tp-item.on, .tag-pick .tp-item:hover { background: #2f3a4c; }
+.tag-pick .tp-item img, .tag-pick .tp-item video { width: 40px; height: 30px; object-fit: cover; border-radius: 4px; flex: none; }
+.tag-pick .tp-item .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tag-pick .tp-empty { padding: 6px; }
+.ref-btns { display: inline-flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+
+/* «Сцена» — превиз во всю ширину окна под верхней полосой */
+#screen-scene.on { margin: -14px -18px -40px; }
+.scene-frame { display: block; width: 100%; height: calc(100vh - 52px); border: 0; background: #12181e; }
+@media (max-width: 820px) { .scene-frame { height: calc(100vh - 96px); } }
+.hscene { font-size: 12px; color: #e8b48a; font-weight: 600; }
